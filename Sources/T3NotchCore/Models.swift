@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable {
