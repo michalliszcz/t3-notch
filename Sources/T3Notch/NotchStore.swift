@@ -48,6 +48,16 @@ final class NotchStore {
         isPinned || isHovered || isClickExpanded || isEventExpanded
     }
 
+    var showsAlertOnly: Bool {
+        NotchDrawerContent.showsAlertOnly(
+            hasAlert: activeEventAlert != nil,
+            isHovered: isHovered,
+            isClickExpanded: isClickExpanded,
+            isEventExpanded: isEventExpanded,
+            isPinned: isPinned
+        )
+    }
+
     var displayedActiveThreads: [T3ThreadSummary] {
         var list = snapshot.activeThreads.filter { !optimisticallySettledIds.contains($0.id) }
         for item in snapshot.recentCompletedThreads where optimisticallyUnsettledIds.contains(item.id) {

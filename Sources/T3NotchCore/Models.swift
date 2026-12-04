@@ -723,6 +723,19 @@ public struct NotchDisplayGeometry: Sendable, Equatable {
     }
 }
 
+public enum NotchDrawerContent {
+    /// Szuflada wysunięta samym alertem (bez hovera, kliknięcia i pinu) pokazuje tylko ten jeden wątek, bez listy.
+    public static func showsAlertOnly(
+        hasAlert: Bool,
+        isHovered: Bool,
+        isClickExpanded: Bool,
+        isEventExpanded: Bool,
+        isPinned: Bool
+    ) -> Bool {
+        hasAlert && isEventExpanded && !isHovered && !isClickExpanded && !isPinned
+    }
+}
+
 public enum NotchCardElevation {
     /// Szuflada wychodzi nad aktywne okno podczas aktywnej interakcji (hover, kliknięcie, świeży alert sesji),
     /// natomiast gdy widok jest wyłącznie przypięty w tle bez kursora na Notchu, schodzi pod aktywne okno.
