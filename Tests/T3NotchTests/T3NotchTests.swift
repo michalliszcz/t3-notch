@@ -402,11 +402,10 @@ struct T3NotchCoreTests {
     }
 
     @Test func fullscreenHidesNotchUntilHoverClickOrAlert() {
-        #expect(NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: false, isClickExpanded: false, isEventExpanded: false))
-        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: true, isClickExpanded: false, isEventExpanded: false))
-        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: false, isClickExpanded: true, isEventExpanded: false))
-        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: false, isClickExpanded: false, isEventExpanded: true))
-        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: false, isHovered: false, isClickExpanded: false, isEventExpanded: false))
+        #expect(NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isPointerOverNotch: false, isEventExpanded: false))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isPointerOverNotch: true, isEventExpanded: false))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isPointerOverNotch: false, isEventExpanded: true))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: false, isPointerOverNotch: false, isEventExpanded: false))
 
         let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
         #expect(NotchFullscreenPolicy.coversWholeScreen(window: screen, screen: screen))

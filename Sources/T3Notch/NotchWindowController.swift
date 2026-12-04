@@ -192,8 +192,7 @@ final class NotchWindowController {
     private func applyFullscreenHiding() {
         let alpha: CGFloat = NotchFullscreenPolicy.hidesNotch(
             isFullscreen: isFullscreenActive,
-            isHovered: store.isHovered,
-            isClickExpanded: store.isClickExpanded,
+            isPointerOverNotch: wasPointerInside,
             isEventExpanded: store.isEventExpanded
         ) ? 0 : 1
         if dockPanel.alphaValue != alpha { dockPanel.alphaValue = alpha }
@@ -546,6 +545,7 @@ final class NotchWindowController {
         let anyHit = hitDock || hitCard
         if wasPointerInside != anyHit {
             wasPointerInside = anyHit
+            applyFullscreenHiding()
             updatePointerGate()
             store.setPointerInside(anyHit)
         }
