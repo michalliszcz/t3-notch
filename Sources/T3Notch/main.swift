@@ -450,6 +450,7 @@ enum CLIEntry {
         if let sampleDone = demoCompleted.first {
             let alert = NotchEventAlert(kind: .threadCompleted, thread: sampleDone, triggeredAt: now)
             savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, alert: alert, width: 520, height: 510, to: dir.appendingPathComponent("expanded-event-completed.png"))
+            savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, alert: alert, width: 520, height: 160, to: dir.appendingPathComponent("event-completed-alone.png"))
         }
     }
 
@@ -467,6 +468,7 @@ enum CLIEntry {
         store.snapshot = snapshot
         store.isPinned = expanded
         store.activeEventAlert = alert
+        store.isEventExpanded = alert != nil && !expanded
         store.now = snapshot.capturedAt
 
         let view = ZStack(alignment: .top) {
