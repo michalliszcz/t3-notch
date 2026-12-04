@@ -747,8 +747,7 @@ public enum NotchFullscreenPolicy {
 
     /// Okno bez ramki na cały ekran (z paskiem menu), np. Cinema Viewer w Resolve. Zmaksymalizowane okno zaczyna się pod paskiem menu, więc się nie łapie.
     public static func coversWholeScreen(window: CGRect, screen: CGRect) -> Bool {
-        window.minX <= screen.minX + 1 && window.minY <= screen.minY + 1
-            && window.maxX >= screen.maxX - 1 && window.maxY >= screen.maxY - 1
+        window.insetBy(dx: -1, dy: -1).contains(screen)
     }
 }
 
