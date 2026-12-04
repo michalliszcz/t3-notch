@@ -57,6 +57,10 @@ private final class PointerGateBox: Sendable {
 }
 
 @MainActor
+@_silgen_name("CGSMainConnectionID") private func CGSMainConnectionID() -> Int32
+@_silgen_name("CGSManagedDisplayGetCurrentSpace") private func CGSManagedDisplayGetCurrentSpace(_ cid: Int32, _ display: CFString) -> UInt64
+@_silgen_name("CGSSpaceGetType") private func CGSSpaceGetType(_ cid: Int32, _ space: UInt64) -> Int32
+
 final class NotchWindowController {
     private let store: NotchStore
     /// Górny pasek o wysokości dokładnie paska menu (`30 pt`, warstwa `26`, nigdy nie wchodzi w obszar okien).
@@ -73,6 +77,9 @@ final class NotchWindowController {
     private var cardInteractiveRects: [CGRect] = []
     private var wasPointerInside = false
     private var isCardFloatingAbove = false
+    private var isFullscreenActive = false
+    // ponytail: odpytywanie co 1,5 s łapie też fullscreen bez zmiany Space (np. Cinema Viewer w Resolve); koszt jednego CGWindowList.
+    private var fullscreenTimer: Timer?
     private var primaryScreenHeight: CGFloat = 1692
     private var currentGeometry: NotchDisplayGeometry
     private let gateBox = PointerGateBox()
@@ -128,6 +135,7 @@ final class NotchWindowController {
             self?.syncVisibility()
         }
         store.onExpansionChanged = { [weak self] in
+            self?.applyFullscreenHiding()
             self?.placeCardBelowActiveWindow()
             self?.updatePointerGate()
             self?.evaluatePointer()
@@ -149,9 +157,73 @@ final class NotchWindowController {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.refreshFullscreenState()
                 self?.placeCardBelowActiveWindow()
                 self?.evaluatePointer()
             }
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshFullscreenState()
+            }
+        }
+
+        fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshFullscreenState()
+            }
+        }
+    }
+
+    // MARK: - Fullscreen (film w Safari/YouTube, podgląd Resolve): Notch znika, najechanie dalej go pokazuje
+
+    private func refreshFullscreenState() {
+        let active = Self.isPrimaryDisplayFullscreen()
+        guard active != isFullscreenActive else { return }
+        isFullscreenActive = active
+        applyFullscreenHiding()
+    }
+
+    private func applyFullscreenHiding() {
+        let alpha: CGFloat = NotchFullscreenPolicy.hidesNotch(
+            isFullscreen: isFullscreenActive,
+            isHovered: store.isHovered,
+            isClickExpanded: store.isClickExpanded,
+            isEventExpanded: store.isEventExpanded
+        ) ? 0 : 1
+        if dockPanel.alphaValue != alpha { dockPanel.alphaValue = alpha }
+        if cardPanel.alphaValue != alpha { cardPanel.alphaValue = alpha }
+    }
+
+    /// Fullscreen na ekranie głównym: natywny Space pełnoekranowy (typ 4 w SkyLight, jak yabai/Ice)
+    /// albo okno aktywnej aplikacji zakrywające cały ekran razem z paskiem menu.
+    static func isPrimaryDisplayFullscreen() -> Bool {
+        let mainID = CGMainDisplayID()
+        if let uuid = CGDisplayCreateUUIDFromDisplayID(mainID)?.takeRetainedValue(),
+           let uuidString = CFUUIDCreateString(nil, uuid) {
+            let cid = CGSMainConnectionID()
+            if CGSSpaceGetType(cid, CGSManagedDisplayGetCurrentSpace(cid, uuidString)) == NotchFullscreenPolicy.fullscreenSpaceType {
+                return true
+            }
+        }
+
+        guard let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              frontPid != getpid(),
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        let screen = CGDisplayBounds(mainID)
+        return list.contains { entry in
+            guard (entry[kCGWindowOwnerPID as String] as? pid_t) == frontPid,
+                  let layer = entry[kCGWindowLayer as String] as? Int, layer >= 0,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict)
+            else { return false }
+            return NotchFullscreenPolicy.coversWholeScreen(window: rect, screen: screen)
         }
     }
 

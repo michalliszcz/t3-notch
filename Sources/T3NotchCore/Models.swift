@@ -736,6 +736,22 @@ public enum NotchDrawerContent {
     }
 }
 
+public enum NotchFullscreenPolicy {
+    /// Typ Space pełnoekranowego w SkyLight (`CGSSpaceGetType`); zwykły pulpit = 0.
+    public static let fullscreenSpaceType: Int32 = 4
+
+    /// W fullscreenie Notch jest niewidoczny, dopóki nie najedziesz/klikniesz albo nie wpadnie alert wątku.
+    public static func hidesNotch(isFullscreen: Bool, isHovered: Bool, isClickExpanded: Bool, isEventExpanded: Bool) -> Bool {
+        isFullscreen && !isHovered && !isClickExpanded && !isEventExpanded
+    }
+
+    /// Okno bez ramki na cały ekran (z paskiem menu), np. Cinema Viewer w Resolve. Zmaksymalizowane okno zaczyna się pod paskiem menu, więc się nie łapie.
+    public static func coversWholeScreen(window: CGRect, screen: CGRect) -> Bool {
+        window.minX <= screen.minX + 1 && window.minY <= screen.minY + 1
+            && window.maxX >= screen.maxX - 1 && window.maxY >= screen.maxY - 1
+    }
+}
+
 public enum NotchCardElevation {
     /// Szuflada wychodzi nad aktywne okno podczas aktywnej interakcji (hover, kliknięcie, świeży alert sesji),
     /// natomiast gdy widok jest wyłącznie przypięty w tle bez kursora na Notchu, schodzi pod aktywne okno.

@@ -401,6 +401,19 @@ struct T3NotchCoreTests {
         #expect(!NotchCardElevation.shouldFloatAboveWindows(isHovered: false, isClickExpanded: false, isEventExpanded: false, isPinned: true))
     }
 
+    @Test func fullscreenHidesNotchUntilHoverClickOrAlert() {
+        #expect(NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: false, isClickExpanded: false, isEventExpanded: false))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: true, isClickExpanded: false, isEventExpanded: false))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: false, isClickExpanded: true, isEventExpanded: false))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: true, isHovered: false, isClickExpanded: false, isEventExpanded: true))
+        #expect(!NotchFullscreenPolicy.hidesNotch(isFullscreen: false, isHovered: false, isClickExpanded: false, isEventExpanded: false))
+
+        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        #expect(NotchFullscreenPolicy.coversWholeScreen(window: screen, screen: screen))
+        #expect(!NotchFullscreenPolicy.coversWholeScreen(window: CGRect(x: 0, y: 39, width: 1800, height: 1130), screen: screen))
+        #expect(!NotchFullscreenPolicy.coversWholeScreen(window: CGRect(x: 19, y: 44, width: 1769, height: 998), screen: screen))
+    }
+
     @Test func eventAlertAloneShowsOnlyThatThreadNotTheWholeList() {
         #expect(NotchDrawerContent.showsAlertOnly(hasAlert: true, isHovered: false, isClickExpanded: false, isEventExpanded: true, isPinned: false))
         #expect(!NotchDrawerContent.showsAlertOnly(hasAlert: true, isHovered: true, isClickExpanded: false, isEventExpanded: true, isPinned: false))
