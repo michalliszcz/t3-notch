@@ -56,11 +56,11 @@ private final class PointerGateBox: Sendable {
     let mutex = Mutex<PointerGateState>(PointerGateState())
 }
 
-@MainActor
 @_silgen_name("CGSMainConnectionID") private func CGSMainConnectionID() -> Int32
 @_silgen_name("CGSManagedDisplayGetCurrentSpace") private func CGSManagedDisplayGetCurrentSpace(_ cid: Int32, _ display: CFString) -> UInt64
 @_silgen_name("CGSSpaceGetType") private func CGSSpaceGetType(_ cid: Int32, _ space: UInt64) -> Int32
 
+@MainActor
 final class NotchWindowController {
     private let store: NotchStore
     /// Górny pasek o wysokości dokładnie paska menu (`30 pt`, warstwa `26`, nigdy nie wchodzi w obszar okien).
