@@ -741,9 +741,10 @@ public enum NotchFullscreenPolicy {
     /// Typ Space pełnoekranowego w SkyLight (`CGSSpaceGetType`); zwykły pulpit = 0.
     public static let fullscreenSpaceType: Int32 = 4
 
-    /// W fullscreenie Notch jest niewidoczny, dopóki nie najedziesz/klikniesz albo nie wpadnie alert wątku.
-    public static func hidesNotch(isFullscreen: Bool, isHovered: Bool, isClickExpanded: Bool, isEventExpanded: Bool) -> Bool {
-        isFullscreen && !isHovered && !isClickExpanded && !isEventExpanded
+    /// W fullscreenie Notch jest niewidoczny, dopóki kursor fizycznie nad nim nie stoi albo nie wpadnie alert wątku.
+    /// Celowo pozycja kursora, a nie flagi hover/klik szuflady: zawieszona flaga (Studio 04.12.2026) pokazywała Notch na filmie.
+    public static func hidesNotch(isFullscreen: Bool, isPointerOverNotch: Bool, isEventExpanded: Bool) -> Bool {
+        isFullscreen && !isPointerOverNotch && !isEventExpanded
     }
 
     /// Okno bez ramki na cały ekran (z paskiem menu), np. Cinema Viewer w Resolve. Zmaksymalizowane okno zaczyna się pod paskiem menu, więc się nie łapie.
