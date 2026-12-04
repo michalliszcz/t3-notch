@@ -196,6 +196,7 @@ final class NotchWindowController {
             isClickExpanded: store.isClickExpanded,
             isEventExpanded: store.isEventExpanded
         ) ? 0 : 1
+        NSLog("t3notch fullscreen=%d hover=%d click=%d event=%d pinned=%d alpha=%.0f", isFullscreenActive ? 1 : 0, store.isHovered ? 1 : 0, store.isClickExpanded ? 1 : 0, store.isEventExpanded ? 1 : 0, store.isPinned ? 1 : 0, alpha)
         if dockPanel.alphaValue != alpha { dockPanel.alphaValue = alpha }
         if cardPanel.alphaValue != alpha { cardPanel.alphaValue = alpha }
     }
