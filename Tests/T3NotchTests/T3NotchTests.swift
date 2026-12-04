@@ -401,6 +401,14 @@ struct T3NotchCoreTests {
         #expect(!NotchCardElevation.shouldFloatAboveWindows(isHovered: false, isClickExpanded: false, isEventExpanded: false, isPinned: true))
     }
 
+    @Test func eventAlertAloneShowsOnlyThatThreadNotTheWholeList() {
+        #expect(NotchDrawerContent.showsAlertOnly(hasAlert: true, isHovered: false, isClickExpanded: false, isEventExpanded: true, isPinned: false))
+        #expect(!NotchDrawerContent.showsAlertOnly(hasAlert: true, isHovered: true, isClickExpanded: false, isEventExpanded: true, isPinned: false))
+        #expect(!NotchDrawerContent.showsAlertOnly(hasAlert: true, isHovered: false, isClickExpanded: true, isEventExpanded: true, isPinned: false))
+        #expect(!NotchDrawerContent.showsAlertOnly(hasAlert: true, isHovered: false, isClickExpanded: false, isEventExpanded: true, isPinned: true))
+        #expect(!NotchDrawerContent.showsAlertOnly(hasAlert: false, isHovered: false, isClickExpanded: false, isEventExpanded: false, isPinned: false))
+    }
+
     @Test func snapshotCodableRoundTripAndLocalRemoteMerge() throws {
         let now = Date(timeIntervalSince1970: 1_796_375_000)
         let localSnap = DashboardSnapshot(

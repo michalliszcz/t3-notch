@@ -543,20 +543,26 @@ struct NotchDrawerCardView: View {
 
             if let alert = store.activeEventAlert {
                 eventAlertBanner(alert)
-                DividerLine()
             }
 
-            if Self.hasLocalQueues || store.snapshot.hasResourceQueuesToDisplay {
-                studioResourcesSection(animateIcons: animateIcons)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+            // Alert sam z siebie = tylko ten jeden wątek; pełna lista dopiero po najechaniu/kliknięciu.
+            if !store.showsAlertOnly {
+                if store.activeEventAlert != nil {
+                    DividerLine()
+                }
 
-                DividerLine()
+                if Self.hasLocalQueues || store.snapshot.hasResourceQueuesToDisplay {
+                    studioResourcesSection(animateIcons: animateIcons)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                    DividerLine()
+                }
+
+                threadsSection(animateIcons: animateIcons)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
             }
-
-            threadsSection(animateIcons: animateIcons)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
         }
     }
 
