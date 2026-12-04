@@ -17,7 +17,12 @@ final class NotchStore {
             onExpansionChanged?()
         }
     }
-    var showSettledSection: Bool = false
+    /// Zwinięcie/rozwinięcie Settled to wybór użytkownika: trzymamy go między wysunięciami i restartami.
+    var showSettledSection: Bool = UserDefaults.standard.bool(forKey: "t3notch.showSettled") {
+        didSet {
+            UserDefaults.standard.set(showSettledSection, forKey: "t3notch.showSettled")
+        }
+    }
     var isScreenSleeping: Bool = false {
         didSet {
             syncRemoteStreamSuspension()

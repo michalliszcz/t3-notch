@@ -843,7 +843,7 @@ struct NotchDrawerCardView: View {
                         ChevronRightGlyphShape()
                             .stroke(NotchTokens.textMuted, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                             .frame(width: 10, height: 10)
-                            .rotationEffect(.degrees(store.showSettledSection || active.isEmpty ? 90 : 0))
+                            .rotationEffect(.degrees(store.showSettledSection ? 90 : 0))
                         Text("Settled")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(NotchTokens.textMuted)
@@ -860,7 +860,7 @@ struct NotchDrawerCardView: View {
                 }
                 .buttonStyle(.plain)
 
-                if store.showSettledSection || active.isEmpty {
+                if store.showSettledSection {
                     ForEach(settled.prefix(active.isEmpty ? 5 : 4)) { thread in
                         ThreadRowItem(
                             thread: thread,
