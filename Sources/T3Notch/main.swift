@@ -1,0 +1,563 @@
+import AppKit
+import Foundation
+import SwiftUI
+import T3NotchCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let store = NotchStore()
+    private var windowController: NotchWindowController!
+    private var statusItem: NSStatusItem!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        windowController = NotchWindowController(store: store)
+        setupStatusBarMenu()
+        store.start()
+        windowController.show()
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.store.isScreenSleeping = true
+            }
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.store.isScreenSleeping = false
+                self?.store.refreshNow(forceUploads: true)
+                self?.windowController.repositionOnPrimaryScreen()
+            }
+        }
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.store.isScreenSleeping = false
+                self?.store.refreshNow(forceUploads: true)
+                self?.windowController.repositionOnPrimaryScreen()
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.stop()
+    }
+
+    private func setupStatusBarMenu() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = statusItem.button {
+            button.image = makeMenuBarIcon()
+            button.toolTip = L10n.pick("T3 Notch - T3 Code thread status", pl: "T3 Notch - status wątków T3 Code, Resolve i GPU")
+        }
+
+        let menu = NSMenu()
+        if let remoteHost = store.remoteHostAlias {
+            let statusLine = NSMenuItem(title: L10n.pick("Remote \(remoteHost.capitalized): connecting...", pl: "Zdalne \(remoteHost.capitalized): łączenie..."), action: nil, keyEquivalent: "")
+            statusLine.isEnabled = false
+            statusLine.tag = 901
+            menu.addItem(statusLine)
+            menu.addItem(.separator())
+        }
+
+        let togglePin = NSMenuItem(title: L10n.pick("Pin open panel", pl: "Przypnij otwarty panel"), action: #selector(togglePinned), keyEquivalent: "p")
+        togglePin.target = self
+        togglePin.tag = 902
+        menu.addItem(togglePin)
+
+        let toggleHide = NSMenuItem(title: L10n.pick("Hide notch on screen", pl: "Ukryj notch na ekranie"), action: #selector(toggleHidden), keyEquivalent: "h")
+        toggleHide.target = self
+        toggleHide.tag = 903
+        menu.addItem(toggleHide)
+
+        menu.addItem(.separator())
+
+        let openT3 = NSMenuItem(title: L10n.pick("Open T3 Code", pl: "Otwórz T3 Code"), action: #selector(openT3App), keyEquivalent: "o")
+        openT3.target = self
+        menu.addItem(openT3)
+
+        let refreshItem = NSMenuItem(title: L10n.pick("Refresh now", pl: "Odśwież teraz"), action: #selector(forceRefresh), keyEquivalent: "r")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: L10n.pick("Quit T3 Notch", pl: "Zakończ T3 Notch"), action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    private func makeMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 16, height: 16)
+        let img = NSImage(size: size, flipped: false) { rect in
+            NSColor.labelColor.setStroke()
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            let radius: CGFloat = 5.8
+            for idx in 0..<8 {
+                let start = CGFloat(idx) * 45.0 - 11.0
+                let end = start + 22.0
+                let arc = NSBezierPath()
+                arc.lineWidth = 1.6
+                arc.lineCapStyle = .round
+                arc.appendArc(withCenter: center, radius: radius, startAngle: start, endAngle: end)
+                arc.stroke()
+            }
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    @objc private func togglePinned() {
+        store.togglePin()
+    }
+
+    @objc private func toggleHidden() {
+        store.isNotchHidden.toggle()
+    }
+
+    @objc private func openT3App() {
+        T3Navigator.activateT3Code()
+    }
+
+    @objc private func forceRefresh() {
+        store.refreshNow(forceUploads: true)
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        if let remoteItem = menu.item(withTag: 901), let remoteHost = store.remoteHostAlias {
+            remoteItem.title = store.isRemoteStudioConnected
+                ? L10n.pick("\(remoteHost.capitalized): live", pl: "\(remoteHost.capitalized): połączono na żywo")
+                : "\(remoteHost.capitalized): offline (ponawiam)"
+        }
+        menu.item(withTag: 902)?.state = store.isPinned ? .on : .off
+        menu.item(withTag: 903)?.state = store.isNotchHidden ? .on : .off
+    }
+}
+
+enum CLIEntry {
+    static let version = "0.2.8"
+
+    static func handleArguments(_ args: [String]) -> Bool {
+        if args.contains("--version") {
+            print("T3Notch \(version)")
+            return true
+        }
+        if args.contains("--snapshot-json") {
+            let snap = SnapshotCollector().collect()
+            if let line = snap.encodeNDJSONLine() {
+                FileHandle.standardOutput.write(line)
+            }
+            return true
+        }
+        if args.contains("--watch-stream") {
+            MainActor.assumeIsolated {
+                runWatchStream()
+            }
+            return true
+        }
+        if let idx = args.firstIndex(of: "--settle"), idx + 1 < args.count {
+            runOrganizeCLI(threadIds: [args[idx + 1]], action: .settle)
+            return true
+        }
+        if let idx = args.firstIndex(of: "--unsettle"), idx + 1 < args.count {
+            runOrganizeCLI(threadIds: [args[idx + 1]], action: .unsettle)
+            return true
+        }
+        if let idx = args.firstIndex(of: "--settle-batch"), idx + 1 < args.count {
+            let ids = Array(args[(idx + 1)...].prefix { !$0.hasPrefix("--") })
+            runOrganizeCLI(threadIds: ids, action: .settle)
+            return true
+        }
+        if let idx = args.firstIndex(of: "--unsettle-batch"), idx + 1 < args.count {
+            let ids = Array(args[(idx + 1)...].prefix { !$0.hasPrefix("--") })
+            runOrganizeCLI(threadIds: ids, action: .unsettle)
+            return true
+        }
+        if args.contains("--benchmark") {
+            runBenchmark()
+            return true
+        }
+        if let idx = args.firstIndex(of: "--render-preview"), idx + 1 < args.count {
+            let outDir = URL(fileURLWithPath: args[idx + 1])
+            MainActor.assumeIsolated {
+                renderPreviews(to: outDir)
+            }
+            return true
+        }
+        if args.contains("--dump-state") {
+            let localSnap = SnapshotCollector().collect()
+            let remoteSnap: DashboardSnapshot? = RemoteStudioConfig.detectRemoteHostAlias().flatMap {
+                RemoteStudioClient.fetchOneShotSnapshot(host: $0)
+            }
+            let snap = DashboardSnapshot.merged(local: localSnap, remote: remoteSnap, remoteLabel: RemoteStudioConfig.detectRemoteHostAlias().map { RemoteStudioConfig.remoteDisplayLabel(hostAlias: $0) } ?? "Remote")
+            var dict: [String: Any] = [
+                "environmentId": snap.environmentId,
+                "remoteConnected": remoteSnap != nil,
+                "isCompletelyIdle": snap.isCompletelyIdle,
+                "completedTodayCount": snap.completedTodayCount,
+                "totalQueuedItemsCount": snap.totalQueuedItemsCount,
+                "activeThreads": snap.activeThreads.map { t in
+                    [
+                        "id": t.id,
+                        "environmentId": t.environmentId,
+                        "sourceHost": t.sourceHostLabel ?? "",
+                        "title": t.title,
+                        "project": t.projectTitle,
+                        "model": t.modelLabel,
+                        "badge": t.badge.rawValue,
+                        "detail": t.activeDetail ?? "",
+                        "deepLink": t.deepLinkURL?.absoluteString ?? "",
+                    ]
+                },
+                "recentCompletedThreads": snap.recentCompletedThreads.map { t in
+                    [
+                        "id": t.id,
+                        "environmentId": t.environmentId,
+                        "sourceHost": t.sourceHostLabel ?? "",
+                        "title": t.title,
+                        "project": t.projectTitle,
+                        "deepLink": t.deepLinkURL?.absoluteString ?? "",
+                    ]
+                },
+                "resolveBusyOrReserved": snap.resolve.isBusyOrReserved,
+                "resolveActiveProject": snap.resolve.activeProjectLabel ?? "",
+                "resolveQueueCount": snap.resolve.tickets.count,
+                "gpuBusy": snap.gpu.isBusy,
+                "gpuActiveJob": snap.gpu.activeJob?.name ?? "",
+                "uploadsCount": snap.uploads.count,
+            ]
+            switch snap.glanceMode {
+            case .needsYou(let count, let title):
+                dict["glance"] = "needsYou(\(count)): \(title)"
+            case .working(let count, let summary):
+                dict["glance"] = "working(\(count)): \(summary)"
+            case .allClear(let done):
+                dict["glance"] = "allClear(\(done))"
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]),
+               let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+            return true
+        }
+        return false
+    }
+
+    @MainActor
+    private static func runWatchStream() {
+        signal(SIGPIPE, SIG_IGN)
+
+        // Gdy klient SSH rozłączy sesję, stdin natychmiast dostaje EOF - natychmiast kończymy proces bez sierot na Studio.
+        DispatchQueue.global(qos: .utility).async {
+            var buf = [UInt8](repeating: 0, count: 64)
+            while true {
+                let n = Darwin.read(STDIN_FILENO, &buf, buf.count)
+                if n <= 0 {
+                    Darwin.exit(0)
+                }
+            }
+        }
+
+        let emitter = WatchStreamEmitter()
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let watchedURLs = [
+            home.appendingPathComponent(".t3/userdata"),
+            home.appendingPathComponent(".t3/userdata/statev2.sqlite-wal"),
+            home.appendingPathComponent(".resolve-lock"),
+            home.appendingPathComponent(".local/state/resolve-kolejka"),
+            home.appendingPathComponent(".local/state/resolve-kolejka/czekaja"),
+            home.appendingPathComponent(".local/state/eksport-dostawa"),
+            home.appendingPathComponent(".local/state/gpu-kolejka"),
+            home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
+        ]
+
+        let watcher = DirectoryWatcher(urls: watchedURLs, ensureDirectories: []) {
+            emitter.trigger(force: false, forceUploads: false)
+        }
+        _ = watcher
+
+        emitter.trigger(force: true, forceUploads: true)
+
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 8.0, repeating: 8.0, leeway: .seconds(1))
+        timer.setEventHandler {
+            emitter.trigger(force: false, forceUploads: false)
+        }
+        timer.resume()
+
+        RunLoop.main.run()
+    }
+
+    private static func runOrganizeCLI(threadIds: [String], action: T3OrganizeClient.Action) {
+        let box = OrganizeExitBox()
+        Task {
+            let client = T3OrganizeClient()
+            do {
+                try await client.organizeBatch(threadIds: threadIds, action: action)
+                await client.shutdown()
+                print("OK \(action.rawValue) \(threadIds.joined(separator: ","))")
+                box.finish(code: 0)
+            } catch {
+                await client.shutdown()
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                box.finish(code: 1)
+            }
+        }
+        box.wait()
+    }
+
+    private static func runBenchmark() {
+        let collector = SnapshotCollector()
+        let now = Date()
+        // Rozgrzewka połączenia SQLite
+        _ = collector.collect(now: now, includeUploads: true)
+
+        let iterations = 200
+        var sqliteSamplesMs: [Double] = []
+        sqliteSamplesMs.reserveCapacity(iterations)
+        for _ in 0..<iterations {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            _ = collector.collect(now: now, includeUploads: false)
+            sqliteSamplesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+        }
+        sqliteSamplesMs.sort()
+
+        var uploadSamplesMs: [Double] = []
+        for _ in 0..<50 {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            _ = collector.queuesReader.readActiveUploads()
+            uploadSamplesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+        }
+        uploadSamplesMs.sort()
+
+        let avg = sqliteSamplesMs.reduce(0, +) / Double(iterations)
+        let p50 = sqliteSamplesMs[iterations / 2]
+        let p95 = sqliteSamplesMs[Int(Double(iterations) * 0.95)]
+        let maxMs = sqliteSamplesMs.last ?? 0
+
+        let upAvg = uploadSamplesMs.reduce(0, +) / Double(uploadSamplesMs.count)
+        let upP95 = uploadSamplesMs[Int(Double(uploadSamplesMs.count) * 0.95)]
+
+        print(String(format: "SQLite+Queues (%d iter): min=%.3f ms p50=%.3f ms avg=%.3f ms p95=%.3f ms max=%.3f ms", iterations, sqliteSamplesMs.first ?? 0, p50, avg, p95, maxMs))
+        print(String(format: "Zero-fork Upload Scan (50 iter): min=%.3f ms avg=%.3f ms p95=%.3f ms", uploadSamplesMs.first ?? 0, upAvg, upP95))
+    }
+
+    @MainActor
+    private static func renderPreviews(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let now = Date()
+        // Zrzuty do README: wyłącznie dane demo, zero prawdziwych wątków z maszyny.
+        let liveSnap = DashboardSnapshot(capturedAt: now, environmentId: "demo")
+        let demoCompleted: [T3ThreadSummary] = [
+            ("demo:site", "#39 landing-page-hero-copy", "acme-web", -1800),
+            ("demo:inv", "#40 invoice-export-fix", "acme-admin", -3600),
+            ("demo:docs", "#41 api-docs-refresh", "acme-docs", -5400),
+        ].map { id, title, project, ago in
+            T3ThreadSummary(
+                id: id, environmentId: "demo", title: title, projectTitle: project,
+                modelLabel: "Opus 5.5", badge: .done,
+                startedAt: now.addingTimeInterval(TimeInterval(ago - 600)),
+                updatedAt: now.addingTimeInterval(TimeInterval(ago)),
+                activeDetail: nil, backgroundTaskCount: 0, isSettled: true
+            )
+        }
+
+        let demoBusySnap = DashboardSnapshot(
+            capturedAt: now,
+            environmentId: liveSnap.environmentId,
+            activeThreads: [
+                T3ThreadSummary(
+                    id: "demo:launch-film",
+                    environmentId: liveSnap.environmentId,
+                    title: "#42 launch-film-color-pass",
+                    projectTitle: "acme-video",
+                    modelLabel: "Opus 5.5",
+                    badge: .working,
+                    startedAt: now.addingTimeInterval(-740),
+                    updatedAt: now,
+                    activeDetail: "Replacing 15 title cards on the timeline",
+                    backgroundTaskCount: 0,
+                    isSettled: false
+                ),
+                T3ThreadSummary(
+                    id: "demo:podcast-ep12",
+                    environmentId: liveSnap.environmentId,
+                    title: "#43 podcast-ep12-exports",
+                    projectTitle: "acme-video",
+                    modelLabel: "Sonnet 5.5",
+                    badge: .waiting,
+                    startedAt: now.addingTimeInterval(-310),
+                    updatedAt: now,
+                    activeDetail: "Waiting for a free Resolve slot (P9)",
+                    backgroundTaskCount: 1,
+                    isSettled: false
+                ),
+            ],
+            recentCompletedThreads: demoCompleted,
+            completedTodayCount: 6,
+            resolve: ResolveQueueSnapshot(
+                state: .busy(
+                    owner: "t3:demo:launch-film",
+                    threadId: "demo:launch-film",
+                    project: "Acme Launch Film",
+                    startedAt: now.addingTimeInterval(-260),
+                    pid: 1
+                ),
+                tickets: [
+                    ResolveTicket(id: "t1", project: "Podcast Ep. 12", priority: 9, threadId: "demo:podcast-ep12", createdAt: now, pid: 1),
+                ],
+                activeExports: [
+                    DeliveryExportStatus(id: "e1", name: "Brand_Promo_v3", phase: "post_qa", resolveReleased: true, threadId: "demo:brand-promo", startedAt: now.addingTimeInterval(-95)),
+                ]
+            ),
+            gpu: GPUQueueSnapshot(
+                activeJob: GPUJob(name: "launch-film-upscale", startedAt: now.addingTimeInterval(-840), threadId: "demo:launch-film", pid: 1),
+                waitingTickets: []
+            ),
+            uploads: [
+                UploadActivity(id: "u1", label: "Brand Promo v3", pid: 1),
+            ]
+        )
+
+        let demoClearSnap = DashboardSnapshot(
+            capturedAt: now,
+            environmentId: liveSnap.environmentId,
+            activeThreads: [],
+            recentCompletedThreads: demoCompleted,
+            completedTodayCount: 6
+        )
+
+        let studioGeom = NotchDisplayGeometry(closedHeight: 30, hardwareNotchWidth: 0)
+        let mbpGeom = NotchDisplayGeometry(closedHeight: 38, hardwareNotchWidth: 220)
+
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-busy.png"))
+        savePreview(snapshot: demoClearSnap, geometry: studioGeom, expanded: false, width: 320, height: 56, to: dir.appendingPathComponent("compact-clear.png"))
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 490, to: dir.appendingPathComponent("expanded-busy.png"))
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 460, to: dir.appendingPathComponent("expanded-live.png"))
+
+        savePreview(snapshot: demoClearSnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-left-dot.png"))
+        savePreview(snapshot: demoBusySnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-working-dot.png"))
+        savePreview(snapshot: demoBusySnap, geometry: mbpGeom, expanded: true, width: 564, height: 520, to: dir.appendingPathComponent("mbp-expanded.png"))
+
+        if let sampleDone = demoCompleted.first {
+            let alert = NotchEventAlert(kind: .threadCompleted, thread: sampleDone, triggeredAt: now)
+            savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, alert: alert, width: 520, height: 510, to: dir.appendingPathComponent("expanded-event-completed.png"))
+        }
+    }
+
+    @MainActor
+    private static func savePreview(
+        snapshot: DashboardSnapshot,
+        geometry: NotchDisplayGeometry,
+        expanded: Bool,
+        alert: NotchEventAlert? = nil,
+        width: CGFloat,
+        height: CGFloat,
+        to url: URL
+    ) {
+        let store = NotchStore()
+        store.snapshot = snapshot
+        store.isPinned = expanded
+        store.activeEventAlert = alert
+        store.now = snapshot.capturedAt
+
+        let view = ZStack(alignment: .top) {
+            Color(red: 0.14, green: 0.15, blue: 0.18)
+            NotchRootView(store: store, geometry: geometry, allowAnimations: false) { _ in }
+        }
+        .frame(width: width, height: height)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2.0
+        if let nsImage = renderer.nsImage,
+           let tiff = nsImage.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: url)
+            print("Saved \(url.path)")
+        }
+    }
+}
+
+private final class WatchStreamEmitter: @unchecked Sendable {
+    private let collector = SnapshotCollector()
+    private let queue = DispatchQueue(label: "dev.t3notch.watch-stream", qos: .utility)
+    private var lastEmitted: DashboardSnapshot? = nil
+    private var lastUploadsAt = Date.distantPast
+    private var cachedUploads: [UploadActivity] = []
+    private var lastWriteAt = Date.distantPast
+
+    func trigger(force: Bool, forceUploads: Bool) {
+        queue.async {
+            self.emitIfChanged(force: force, forceUploads: forceUploads)
+        }
+    }
+
+    private func writeAll(_ data: Data) {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var written = 0
+            while written < data.count {
+                let n = Darwin.write(STDOUT_FILENO, base.advanced(by: written), data.count - written)
+                if n <= 0 {
+                    Darwin.exit(0)
+                }
+                written += n
+            }
+        }
+        lastWriteAt = Date()
+    }
+
+    private func emitIfChanged(force: Bool, forceUploads: Bool) {
+        let now = Date()
+        let scanUploads = forceUploads || now.timeIntervalSince(lastUploadsAt) >= 6.0
+        let next = collector.collect(now: now, includeUploads: scanUploads, previousUploads: cachedUploads)
+        if scanUploads {
+            cachedUploads = next.uploads
+            lastUploadsAt = now
+        }
+        if force || lastEmitted == nil || !(lastEmitted?.hasSameVisibleContent(as: next) ?? false) {
+            lastEmitted = next
+            if let line = next.encodeNDJSONLine() {
+                writeAll(line)
+            }
+        } else if now.timeIntervalSince(lastWriteAt) >= 25.0 {
+            writeAll(Data("{\"keepalive\":true}\n".utf8))
+        }
+    }
+}
+
+private final class OrganizeExitBox: Sendable {
+    private let sem = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) private var exitCode: Int32 = 0
+
+    func finish(code: Int32) {
+        exitCode = code
+        sem.signal()
+    }
+
+    func wait() {
+        sem.wait()
+        if exitCode != 0 {
+            Darwin.exit(exitCode)
+        }
+    }
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if !CLIEntry.handleArguments(arguments) {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

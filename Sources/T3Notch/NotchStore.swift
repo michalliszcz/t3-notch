@@ -1,0 +1,627 @@
+import AppKit
+import Foundation
+import Observation
+import SwiftUI
+import T3NotchCore
+
+@MainActor
+@Observable
+final class NotchStore {
+    var snapshot: DashboardSnapshot = DashboardSnapshot()
+    var isHovered: Bool = false
+    var isClickExpanded: Bool = false
+    var isEventExpanded: Bool = false
+    var activeEventAlert: NotchEventAlert? = nil
+    var isPinned: Bool = false {
+        didSet {
+            onExpansionChanged?()
+        }
+    }
+    var showSettledSection: Bool = false
+    var isScreenSleeping: Bool = false {
+        didSet {
+            syncRemoteStreamSuspension()
+        }
+    }
+    var isNotchHidden: Bool {
+        didSet {
+            UserDefaults.standard.set(isNotchHidden, forKey: "t3notch.isHidden")
+            syncRemoteStreamSuspension()
+            onVisibilityChanged?()
+        }
+    }
+    var now: Date = Date()
+
+    /// Zdalny host Studio (automatycznie wykryty na MacBooku Pro z `~/.ssh/config`)
+    let remoteHostAlias: String?
+    var isRemoteStudioConnected: Bool = false
+
+    /// Optymistyczny stan po kliknięciu Settle / Un-settle (reakcja w 0 ms przed zapisem do WAL)
+    var optimisticallySettledIds: Set<String> = []
+    var optimisticallyUnsettledIds: Set<String> = []
+    var queuedSettleAtTurnEndIds: Set<String> = []
+
+    var onVisibilityChanged: (() -> Void)?
+    var onExpansionChanged: (() -> Void)?
+
+    var isExpanded: Bool {
+        isPinned || isHovered || isClickExpanded || isEventExpanded
+    }
+
+    var displayedActiveThreads: [T3ThreadSummary] {
+        var list = snapshot.activeThreads.filter { !optimisticallySettledIds.contains($0.id) }
+        for item in snapshot.recentCompletedThreads where optimisticallyUnsettledIds.contains(item.id) {
+            if !list.contains(where: { $0.id == item.id }) {
+                list.append(T3ThreadSummary(
+                    id: item.id,
+                    environmentId: item.environmentId,
+                    title: item.title,
+                    projectTitle: item.projectTitle,
+                    modelLabel: item.modelLabel,
+                    badge: item.badge,
+                    startedAt: item.startedAt,
+                    updatedAt: item.updatedAt,
+                    activeDetail: item.activeDetail,
+                    backgroundTaskCount: item.backgroundTaskCount,
+                    isSettled: false,
+                    sourceHostLabel: item.sourceHostLabel
+                ))
+            }
+        }
+        list.sort { lhs, rhs in
+            if lhs.badge.sortRank != rhs.badge.sortRank {
+                return lhs.badge.sortRank < rhs.badge.sortRank
+            }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        return list
+    }
+
+    var displayedSettledThreads: [T3ThreadSummary] {
+        var list = snapshot.recentCompletedThreads.filter { !optimisticallyUnsettledIds.contains($0.id) }
+        for item in snapshot.activeThreads where optimisticallySettledIds.contains(item.id) {
+            if !list.contains(where: { $0.id == item.id }) {
+                list.insert(T3ThreadSummary(
+                    id: item.id,
+                    environmentId: item.environmentId,
+                    title: item.title,
+                    projectTitle: item.projectTitle,
+                    modelLabel: item.modelLabel,
+                    badge: .done,
+                    startedAt: item.startedAt,
+                    updatedAt: item.updatedAt,
+                    activeDetail: nil,
+                    backgroundTaskCount: 0,
+                    isSettled: true,
+                    sourceHostLabel: item.sourceHostLabel
+                ), at: 0)
+            }
+        }
+        return list
+    }
+
+    var unsettledDoneThreads: [T3ThreadSummary] {
+        displayedActiveThreads.filter { $0.badge == .done }
+    }
+
+    private let collector = SnapshotCollector()
+    private let organizeClient = T3OrganizeClient()
+    private var localSnapshot = DashboardSnapshot()
+    private var remoteSnapshot: DashboardSnapshot? = nil
+    private var remoteStream: RemoteStudioStream?
+    private var remoteClearTask: Task<Void, Never>?
+    private var watcher: DirectoryWatcher?
+    private var loopTask: Task<Void, Never>?
+    private var hoverTask: Task<Void, Never>?
+    private var eventDismissTask: Task<Void, Never>?
+    private var previousBadges: [String: ThreadBadgeKind]? = nil
+    private var lastUploadsCheck: Date = .distantPast
+    private var lastClockTick: Date = .distantPast
+    private var cachedUploads: [UploadActivity] = []
+    private var isRefreshing = false
+    private var hasPendingRefresh = false
+
+    init() {
+        UserDefaults.standard.removeObject(forKey: "t3notch.isPinned")
+        self.isPinned = false
+        self.isNotchHidden = UserDefaults.standard.bool(forKey: "t3notch.isHidden")
+        self.remoteHostAlias = RemoteStudioConfig.detectRemoteHostAlias()
+    }
+
+    func start() {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let candidateQueueDirs = [
+            home.appendingPathComponent(".local/state/resolve-kolejka/czekaja"),
+            home.appendingPathComponent(".local/state/eksport-dostawa"),
+            home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
+        ]
+        let ensureDirs = candidateQueueDirs.filter { fm.fileExists(atPath: $0.deletingLastPathComponent().path) }
+        let watchedURLs = [
+            home.appendingPathComponent(".t3/userdata"),
+            home.appendingPathComponent(".t3/userdata/statev2.sqlite-wal"),
+            home.appendingPathComponent(".resolve-lock"),
+            home.appendingPathComponent(".local/state/resolve-kolejka"),
+            home.appendingPathComponent(".local/state/resolve-kolejka/czekaja"),
+            home.appendingPathComponent(".local/state/eksport-dostawa"),
+            home.appendingPathComponent(".local/state/gpu-kolejka"),
+            home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
+        ]
+        watcher = DirectoryWatcher(urls: watchedURLs, ensureDirectories: ensureDirs) { [weak self] in
+            self?.refreshNow(forceUploads: false)
+        }
+
+        if let host = remoteHostAlias {
+            let stream = RemoteStudioStream(
+                host: host,
+                onSnapshot: { [weak self] remoteSnap in
+                    Task { @MainActor [weak self] in
+                        self?.handleRemoteSnapshot(remoteSnap)
+                    }
+                },
+                onConnectionStateChanged: { [weak self] connected in
+                    Task { @MainActor [weak self] in
+                        self?.handleRemoteConnectionChanged(connected)
+                    }
+                }
+            )
+            self.remoteStream = stream
+            stream.start()
+            syncRemoteStreamSuspension()
+        }
+
+        refreshNow(forceUploads: true)
+        startAdaptiveLoop()
+    }
+
+    private func syncRemoteStreamSuspension() {
+        remoteStream?.setSuspended(isScreenSleeping || isNotchHidden)
+    }
+
+    private func handleRemoteConnectionChanged(_ connected: Bool) {
+        isRemoteStudioConnected = connected
+        remoteClearTask?.cancel()
+        if !connected {
+            // Jeśli Studio pozostaje nieosiągalne >12 s, czyścimy nieaktualny stan zdalny
+            remoteClearTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard !Task.isCancelled, let self, !self.isRemoteStudioConnected else { return }
+                self.remoteSnapshot = nil
+                self.applyCombinedSnapshot(checkTime: Date(), allowAlerts: false)
+            }
+        }
+    }
+
+    private func handleRemoteSnapshot(_ remoteSnap: DashboardSnapshot) {
+        remoteClearTask?.cancel()
+        let wasFirstRemote = (remoteSnapshot == nil)
+        remoteSnapshot = remoteSnap
+        isRemoteStudioConnected = true
+        // Pierwszy odbiór ze Studio po starcie nie wyzwala fałszywego alertu dla starych ukończonych wątków
+        if wasFirstRemote {
+            for t in remoteSnap.activeThreads + remoteSnap.recentCompletedThreads {
+                previousBadges?[t.id] = t.badge
+            }
+        }
+        applyCombinedSnapshot(checkTime: Date(), allowAlerts: !wasFirstRemote)
+    }
+
+    private func startAdaptiveLoop() {
+        loopTask?.cancel()
+        loopTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                if self.isScreenSleeping || self.isNotchHidden {
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    continue
+                }
+                let checkDate = Date()
+                let hasSubMin = self.isExpanded && self.snapshot.hasSubMinuteTimers(at: checkDate)
+                let idle = self.snapshot.isCompletelyIdle
+                let sleepNs: UInt64 = hasSubMin ? 1_000_000_000 : (idle ? 8_000_000_000 : 3_000_000_000)
+                try? await Task.sleep(nanoseconds: sleepNs)
+                guard !Task.isCancelled, !self.isScreenSleeping, !self.isNotchHidden else { continue }
+
+                let current = Date()
+                if hasSubMin || current.timeIntervalSince(self.lastClockTick) >= 15.0 {
+                    if self.isExpanded || !idle {
+                        self.now = current
+                        self.lastClockTick = current
+                    }
+                }
+                self.refreshNow(forceUploads: false)
+            }
+        }
+    }
+
+    func stop() {
+        watcher?.stop()
+        watcher = nil
+        remoteStream?.stop()
+        remoteStream = nil
+        remoteClearTask?.cancel()
+        remoteClearTask = nil
+        loopTask?.cancel()
+        loopTask = nil
+        hoverTask?.cancel()
+        hoverTask = nil
+        eventDismissTask?.cancel()
+        eventDismissTask = nil
+        let client = organizeClient
+        Task {
+            await client.shutdown()
+        }
+    }
+
+    // MARK: - Auto-wysuwanie Notcha na zdarzenia sesji (thread completed / input / approval / failed)
+
+    func presentEventAlert(_ alert: NotchEventAlert) {
+        eventDismissTask?.cancel()
+        let wasExpanded = isExpanded
+        performAnimatedStateChange(expanding: true) {
+            activeEventAlert = alert
+            isEventExpanded = true
+        }
+        if !wasExpanded {
+            onExpansionChanged?()
+        }
+
+        let holdNs = UInt64(alert.kind.autoDismissSeconds * 1_000_000_000)
+        eventDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: holdNs)
+            guard !Task.isCancelled, let self else { return }
+            while !Task.isCancelled && self.isHovered {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            let was = self.isExpanded
+            self.performAnimatedStateChange(expanding: false) {
+                self.isEventExpanded = false
+                if !self.isPinned {
+                    self.activeEventAlert = nil
+                }
+            }
+            if was != self.isExpanded {
+                self.onExpansionChanged?()
+            }
+        }
+    }
+
+    func clearEventBanner() {
+        eventDismissTask?.cancel()
+        let was = isExpanded
+        performAnimatedStateChange(expanding: false) {
+            activeEventAlert = nil
+            isEventExpanded = false
+        }
+        if was != isExpanded {
+            onExpansionChanged?()
+        }
+    }
+
+    // MARK: - Settle / Un-settle (1:1 z T3 Code, lokalnie oraz zdalnie na Studio)
+
+    private func isRemoteThread(_ thread: T3ThreadSummary) -> Bool {
+        guard remoteHostAlias != nil,
+              let remoteEnv = remoteSnapshot?.environmentId,
+              !remoteEnv.isEmpty else {
+            return false
+        }
+        return thread.environmentId == remoteEnv && thread.environmentId != localSnapshot.environmentId
+    }
+
+    func settleThread(_ thread: T3ThreadSummary) {
+        let tid = thread.id
+        let isRunningNow = thread.badge.isActivelyRunning
+        let remote = isRemoteThread(thread)
+        let host = remoteHostAlias
+
+        performAnimatedStateChange(expanding: true) {
+            optimisticallyUnsettledIds.remove(tid)
+            if activeEventAlert?.thread.id == tid {
+                activeEventAlert = nil
+                isEventExpanded = false
+            }
+            if isRunningNow {
+                queuedSettleAtTurnEndIds.insert(tid)
+            } else {
+                optimisticallySettledIds.insert(tid)
+            }
+        }
+        onExpansionChanged?()
+
+        let client = organizeClient
+        Task {
+            do {
+                if remote, let host {
+                    try await RemoteStudioClient.runRemoteOrganize(host: host, threadIds: [tid], action: .settle)
+                } else {
+                    try await client.organize(threadId: tid, action: .settle)
+                }
+                self.refreshNow(forceUploads: false)
+            } catch {
+                self.performAnimatedStateChange(expanding: true) {
+                    self.optimisticallySettledIds.remove(tid)
+                    self.queuedSettleAtTurnEndIds.remove(tid)
+                }
+            }
+        }
+    }
+
+    func unsettleThread(_ thread: T3ThreadSummary) {
+        let tid = thread.id
+        let remote = isRemoteThread(thread)
+        let host = remoteHostAlias
+
+        performAnimatedStateChange(expanding: true) {
+            optimisticallySettledIds.remove(tid)
+            queuedSettleAtTurnEndIds.remove(tid)
+            optimisticallyUnsettledIds.insert(tid)
+        }
+
+        let client = organizeClient
+        Task {
+            do {
+                if remote, let host {
+                    try await RemoteStudioClient.runRemoteOrganize(host: host, threadIds: [tid], action: .unsettle)
+                } else {
+                    try await client.organize(threadId: tid, action: .unsettle)
+                }
+                self.refreshNow(forceUploads: false)
+            } catch {
+                self.performAnimatedStateChange(expanding: true) {
+                    self.optimisticallyUnsettledIds.remove(tid)
+                }
+            }
+        }
+    }
+
+    func settleAllDoneThreads() {
+        let targets = unsettledDoneThreads
+        guard !targets.isEmpty else { return }
+        let localIds = targets.filter { !isRemoteThread($0) }.map(\.id)
+        let remoteIds = targets.filter { isRemoteThread($0) }.map(\.id)
+        let allIds = targets.map(\.id)
+        let host = remoteHostAlias
+
+        performAnimatedStateChange(expanding: true) {
+            if let alertTid = activeEventAlert?.thread.id, allIds.contains(alertTid) {
+                activeEventAlert = nil
+                isEventExpanded = false
+            }
+            for tid in allIds {
+                optimisticallyUnsettledIds.remove(tid)
+                optimisticallySettledIds.insert(tid)
+            }
+        }
+        onExpansionChanged?()
+
+        let client = organizeClient
+        Task {
+            do {
+                if !localIds.isEmpty {
+                    try await client.organizeBatch(threadIds: localIds, action: .settle)
+                }
+                if !remoteIds.isEmpty, let host {
+                    try await RemoteStudioClient.runRemoteOrganize(host: host, threadIds: remoteIds, action: .settle)
+                }
+            } catch {
+                self.performAnimatedStateChange(expanding: true) {
+                    for tid in allIds {
+                        self.optimisticallySettledIds.remove(tid)
+                    }
+                }
+            }
+            self.refreshNow(forceUploads: false)
+        }
+    }
+
+    // MARK: - Expansion & Pointer
+
+    private func performAnimatedStateChange(expanding: Bool, _ body: () -> Void) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            withAnimation(.easeOut(duration: 0.14)) {
+                body()
+            }
+        } else {
+            let spring: Animation = expanding
+                ? .spring(response: 0.32, dampingFraction: 0.87)
+                : .spring(response: 0.26, dampingFraction: 0.94)
+            withAnimation(spring) {
+                body()
+            }
+        }
+    }
+
+    func expandByClick() {
+        hoverTask?.cancel()
+        if isClickExpanded && !isPinned {
+            collapseTransientExpansion()
+            return
+        }
+        let was = isExpanded
+        performAnimatedStateChange(expanding: true) {
+            isClickExpanded = true
+        }
+        if was != isExpanded {
+            onExpansionChanged?()
+        }
+    }
+
+    func togglePin() {
+        if isPinned {
+            let was = isExpanded
+            performAnimatedStateChange(expanding: false) {
+                isPinned = false
+                isClickExpanded = false
+                isEventExpanded = false
+                isHovered = false
+            }
+            if was != isExpanded {
+                onExpansionChanged?()
+            }
+        } else {
+            let was = isExpanded
+            performAnimatedStateChange(expanding: true) {
+                isPinned = true
+            }
+            if was != isExpanded {
+                onExpansionChanged?()
+            }
+        }
+    }
+
+    func toggleSettledSection() {
+        performAnimatedStateChange(expanding: true) {
+            showSettledSection.toggle()
+        }
+    }
+
+    func dismissFromOutsideClick() {
+        hoverTask?.cancel()
+        eventDismissTask?.cancel()
+        guard isExpanded || activeEventAlert != nil else { return }
+        performAnimatedStateChange(expanding: false) {
+            isHovered = false
+            isClickExpanded = false
+            isEventExpanded = false
+            isPinned = false
+            activeEventAlert = nil
+        }
+        onExpansionChanged?()
+    }
+
+    func forceCollapseAll() {
+        hoverTask?.cancel()
+        eventDismissTask?.cancel()
+        guard isExpanded else { return }
+        performAnimatedStateChange(expanding: false) {
+            isHovered = false
+            isClickExpanded = false
+            isEventExpanded = false
+            isPinned = false
+            activeEventAlert = nil
+        }
+        onExpansionChanged?()
+    }
+
+    func collapseTransientExpansion() {
+        hoverTask?.cancel()
+        eventDismissTask?.cancel()
+        let wasExpanded = isExpanded
+        performAnimatedStateChange(expanding: false) {
+            isHovered = false
+            isClickExpanded = false
+            isEventExpanded = false
+            activeEventAlert = nil
+        }
+        if wasExpanded != isExpanded {
+            onExpansionChanged?()
+        }
+    }
+
+    func setPointerInside(_ inside: Bool) {
+        hoverTask?.cancel()
+        if inside {
+            if !isHovered {
+                hoverTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 55_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.now = Date()
+                    self.performAnimatedStateChange(expanding: true) {
+                        self.isHovered = true
+                    }
+                    self.onExpansionChanged?()
+                }
+            }
+        } else {
+            if isHovered {
+                hoverTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 165_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.performAnimatedStateChange(expanding: false) {
+                        self.isHovered = false
+                    }
+                    self.onExpansionChanged?()
+                }
+            }
+        }
+    }
+
+    func refreshNow(forceUploads: Bool) {
+        if isRefreshing {
+            hasPendingRefresh = true
+            return
+        }
+        isRefreshing = true
+        hasPendingRefresh = false
+
+        let checkTime = Date()
+        let shouldScanUploads = forceUploads || checkTime.timeIntervalSince(lastUploadsCheck) >= 6.0
+        let prevUploads = cachedUploads
+        let collector = self.collector
+
+        Task {
+            let nextLocal = await Self.collectOffMain(
+                collector: collector,
+                now: checkTime,
+                includeUploads: shouldScanUploads,
+                previousUploads: prevUploads
+            )
+            if shouldScanUploads {
+                self.cachedUploads = nextLocal.uploads
+                self.lastUploadsCheck = checkTime
+            }
+
+            self.localSnapshot = nextLocal
+            self.applyCombinedSnapshot(checkTime: checkTime, allowAlerts: true)
+
+            self.isRefreshing = false
+            if self.hasPendingRefresh {
+                self.hasPendingRefresh = false
+                self.refreshNow(forceUploads: false)
+            }
+        }
+    }
+
+    private func applyCombinedSnapshot(checkTime: Date, allowAlerts: Bool) {
+        let nextSnapshot = DashboardSnapshot.merged(
+            local: localSnapshot,
+            remote: remoteSnapshot,
+            remoteLabel: remoteHostAlias.map { RemoteStudioConfig.remoteDisplayLabel(hostAlias: $0) } ?? "Remote"
+        )
+
+        let activeIdsInDB = Set(nextSnapshot.activeThreads.map(\.id))
+        let settledIdsInDB = Set(nextSnapshot.recentCompletedThreads.map(\.id))
+        self.optimisticallySettledIds.subtract(settledIdsInDB)
+        self.optimisticallyUnsettledIds.subtract(activeIdsInDB)
+        self.queuedSettleAtTurnEndIds.subtract(settledIdsInDB)
+
+        let (updatedBadges, detectedAlert) = NotchEventDetector.detectTransition(
+            previousBadges: self.previousBadges,
+            currentSnapshot: nextSnapshot,
+            now: checkTime
+        )
+        self.previousBadges = updatedBadges
+
+        if !self.snapshot.hasSameVisibleContent(as: nextSnapshot) {
+            self.snapshot = nextSnapshot
+            self.now = checkTime
+            self.lastClockTick = checkTime
+        }
+
+        if allowAlerts, let alert = detectedAlert, !self.isScreenSleeping, !self.isNotchHidden {
+            self.presentEventAlert(alert)
+        }
+    }
+
+    @concurrent
+    private static func collectOffMain(
+        collector: SnapshotCollector,
+        now: Date,
+        includeUploads: Bool,
+        previousUploads: [UploadActivity]
+    ) async -> DashboardSnapshot {
+        collector.collect(now: now, includeUploads: includeUploads, previousUploads: previousUploads)
+    }
+}

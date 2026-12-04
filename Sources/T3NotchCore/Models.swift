@@ -1,0 +1,740 @@
+import Foundation
+
+public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable {
+    case preparing
+    case working
+    case waiting
+    case approval
+    case input
+    case failed
+    case done
+
+    public var labelPL: String {
+        switch self {
+        case .preparing: L10n.pick("Starting", pl: "Startuje")
+        case .working: "Working"
+        case .waiting: L10n.pick("Waiting", pl: "W tle")
+        case .approval: L10n.pick("Approval", pl: "Akceptacja")
+        case .input: L10n.pick("Input", pl: "Pytanie")
+        case .failed: L10n.pick("Failed", pl: "Błąd")
+        case .done: L10n.pick("Done", pl: "Gotowe")
+        }
+    }
+
+    public var isActivelyRunning: Bool {
+        switch self {
+        case .preparing, .working, .waiting:
+            true
+        case .approval, .input, .failed, .done:
+            false
+        }
+    }
+
+    public var needsUserAttention: Bool {
+        switch self {
+        case .approval, .input, .failed:
+            true
+        case .preparing, .working, .waiting, .done:
+            false
+        }
+    }
+
+    public var sortRank: Int {
+        switch self {
+        case .approval: 0
+        case .input: 1
+        case .failed: 2
+        case .working: 3
+        case .preparing: 4
+        case .waiting: 5
+        case .done: 6
+        }
+    }
+}
+
+public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let environmentId: String
+    public let title: String
+    public let projectTitle: String
+    public let modelLabel: String
+    public let badge: ThreadBadgeKind
+    public let startedAt: Date?
+    public let updatedAt: Date
+    public let activeDetail: String?
+    public let backgroundTaskCount: Int
+    public let isSettled: Bool
+    public let deepLinkURL: URL?
+    public let webLinkURL: URL?
+    public let sourceHostLabel: String?
+
+    public init(
+        id: String,
+        environmentId: String,
+        title: String,
+        projectTitle: String,
+        modelLabel: String,
+        badge: ThreadBadgeKind,
+        startedAt: Date?,
+        updatedAt: Date,
+        activeDetail: String?,
+        backgroundTaskCount: Int,
+        isSettled: Bool,
+        deepLinkURL: URL? = nil,
+        webLinkURL: URL? = nil,
+        sourceHostLabel: String? = nil
+    ) {
+        self.id = id
+        self.environmentId = environmentId
+        self.title = title
+        self.projectTitle = projectTitle
+        self.modelLabel = modelLabel
+        self.badge = badge
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.activeDetail = activeDetail
+        self.backgroundTaskCount = backgroundTaskCount
+        self.isSettled = isSettled
+        self.deepLinkURL = deepLinkURL ?? T3DeepLink.appURL(environmentId: environmentId, threadId: id)
+        self.webLinkURL = webLinkURL ?? T3DeepLink.webURL(environmentId: environmentId, threadId: id)
+        self.sourceHostLabel = sourceHostLabel
+    }
+
+    public func withSourceHostLabel(_ label: String?) -> T3ThreadSummary {
+        T3ThreadSummary(
+            id: id,
+            environmentId: environmentId,
+            title: title,
+            projectTitle: projectTitle,
+            modelLabel: modelLabel,
+            badge: badge,
+            startedAt: startedAt,
+            updatedAt: updatedAt,
+            activeDetail: activeDetail,
+            backgroundTaskCount: backgroundTaskCount,
+            isSettled: isSettled,
+            deepLinkURL: deepLinkURL,
+            webLinkURL: webLinkURL,
+            sourceHostLabel: label
+        )
+    }
+}
+
+public enum T3DeepLink {
+    private static let unreserved: CharacterSet = {
+        var cs = CharacterSet.alphanumerics
+        cs.insert(charactersIn: "-._~")
+        return cs
+    }()
+
+    public static func encodeComponent(_ raw: String) -> String {
+        raw.addingPercentEncoding(withAllowedCharacters: unreserved) ?? raw
+    }
+
+    public static func appURL(environmentId: String, threadId: String, scheme: String = "t3code") -> URL? {
+        let env = encodeComponent(environmentId)
+        let tid = encodeComponent(threadId)
+        guard !env.isEmpty, !tid.isEmpty else { return nil }
+        return URL(string: "\(scheme)://threads/\(env)/\(tid)")
+    }
+
+    public static func webURL(environmentId: String, threadId: String) -> URL? {
+        let env = encodeComponent(environmentId)
+        let tid = encodeComponent(threadId)
+        guard !env.isEmpty, !tid.isEmpty else { return nil }
+        return URL(string: "https://app.t3.codes/threads/\(env)/\(tid)")
+    }
+}
+
+public struct ResolveTicket: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let project: String
+    public let priority: Int
+    public let threadId: String?
+    public let createdAt: Date?
+    public let pid: Int32?
+
+    public init(
+        id: String,
+        project: String,
+        priority: Int,
+        threadId: String?,
+        createdAt: Date?,
+        pid: Int32?
+    ) {
+        self.id = id
+        self.project = project
+        self.priority = priority
+        self.threadId = threadId
+        self.createdAt = createdAt
+        self.pid = pid
+    }
+}
+
+public struct DeliveryExportStatus: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let name: String
+    public let phase: String
+    public let resolveReleased: Bool
+    public let threadId: String?
+    public let startedAt: Date?
+
+    public init(
+        id: String,
+        name: String,
+        phase: String,
+        resolveReleased: Bool,
+        threadId: String?,
+        startedAt: Date?
+    ) {
+        self.id = id
+        self.name = name
+        self.phase = phase
+        self.resolveReleased = resolveReleased
+        self.threadId = threadId
+        self.startedAt = startedAt
+    }
+
+    public var phaseLabelPL: String {
+        switch phase {
+        case "deliver_1080p": L10n.pick("Rendering 1080p in Resolve", pl: "Render 1080p w Resolve")
+        case "deliver_4k": L10n.pick("Rendering 4K in Resolve", pl: "Render 4K w Resolve")
+        case "post_qa": L10n.pick("Web audio + QA (Resolve free)", pl: "Audio web + QA (Resolve wolny)")
+        default: phase
+        }
+    }
+}
+
+public struct ResolveQueueSnapshot: Sendable, Equatable, Codable {
+    public enum State: Sendable, Equatable, Codable {
+        case free(lastProject: String?, releasedAt: String?)
+        case reserved(owner: String, threadId: String?, project: String, remainingSeconds: Int)
+        case busy(owner: String, threadId: String?, project: String, startedAt: Date?, pid: Int32?)
+    }
+
+    public let state: State
+    public let tickets: [ResolveTicket]
+    public let activeExports: [DeliveryExportStatus]
+
+    public init(
+        state: State = .free(lastProject: nil, releasedAt: nil),
+        tickets: [ResolveTicket] = [],
+        activeExports: [DeliveryExportStatus] = []
+    ) {
+        self.state = state
+        self.tickets = tickets
+        self.activeExports = activeExports
+    }
+
+    public var isBusyOrReserved: Bool {
+        switch state {
+        case .free: false
+        case .reserved, .busy: true
+        }
+    }
+
+    public var hasSecondLevelCountdown: Bool {
+        if case .reserved = state { return true }
+        return false
+    }
+
+    public var activeProjectLabel: String? {
+        switch state {
+        case .free: nil
+        case .reserved(_, _, let project, _): project.isEmpty ? L10n.pick("Reserved", pl: "Rezerwacja") : project
+        case .busy(_, _, let project, _, _): project.isEmpty ? "Aktywny projekt" : project
+        }
+    }
+
+    public var activeThreadId: String? {
+        switch state {
+        case .free: nil
+        case .reserved(_, let tid, _, _): tid
+        case .busy(_, let tid, _, _, _): tid
+        }
+    }
+}
+
+public struct GPUJob: Sendable, Equatable, Codable {
+    public let name: String
+    public let startedAt: Date?
+    public let threadId: String?
+    public let pid: Int32?
+
+    public init(name: String, startedAt: Date?, threadId: String?, pid: Int32?) {
+        self.name = name
+        self.startedAt = startedAt
+        self.threadId = threadId
+        self.pid = pid
+    }
+}
+
+public struct GPUQueueSnapshot: Sendable, Equatable, Codable {
+    public let activeJob: GPUJob?
+    public let waitingTickets: [String]
+
+    public init(activeJob: GPUJob? = nil, waitingTickets: [String] = []) {
+        self.activeJob = activeJob
+        self.waitingTickets = waitingTickets
+    }
+
+    public var isBusy: Bool {
+        activeJob != nil
+    }
+}
+
+public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let label: String
+    public let pid: Int32
+
+    public init(id: String, label: String, pid: Int32) {
+        self.id = id
+        self.label = label
+        self.pid = pid
+    }
+}
+
+public enum MachineGlanceMode: Sendable, Equatable {
+    case needsYou(count: Int, primaryTitle: String)
+    case working(activeCount: Int, summary: String)
+    case allClear(completedTodayCount: Int)
+}
+
+public struct NotchEventAlert: Sendable, Equatable, Identifiable {
+    public enum Kind: String, Sendable, Equatable {
+        case threadCompleted
+        case needsInput
+        case needsApproval
+        case threadFailed
+
+        public var headlinePL: String {
+            switch self {
+            case .threadCompleted: L10n.pick("Thread completed", pl: "Wątek ukończony")
+            case .needsInput: L10n.pick("Needs your input", pl: "Czeka na Twój input")
+            case .needsApproval: L10n.pick("Needs approval", pl: "Czeka na zatwierdzenie")
+            case .threadFailed: L10n.pick("Thread failed", pl: "Błąd w wątku")
+            }
+        }
+
+        public var shortHeadlinePL: String {
+            switch self {
+            case .threadCompleted: L10n.pick("Completed", pl: "Ukończono")
+            case .needsInput: L10n.pick("Needs input", pl: "Czeka na input")
+            case .needsApproval: L10n.pick("Approval", pl: "Akceptacja")
+            case .threadFailed: L10n.pick("Failed", pl: "Błąd wątku")
+            }
+        }
+
+        public var autoDismissSeconds: TimeInterval {
+            switch self {
+            case .threadCompleted: 10.0
+            case .needsInput, .needsApproval, .threadFailed: 20.0
+            }
+        }
+
+        public var badgeKind: ThreadBadgeKind {
+            switch self {
+            case .threadCompleted: .done
+            case .needsInput: .input
+            case .needsApproval: .approval
+            case .threadFailed: .failed
+            }
+        }
+    }
+
+    public let id: String
+    public let kind: Kind
+    public let thread: T3ThreadSummary
+    public let triggeredAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: Kind,
+        thread: T3ThreadSummary,
+        triggeredAt: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.thread = thread
+        self.triggeredAt = triggeredAt
+    }
+}
+
+public enum NotchEventDetector {
+    public static func detectTransition(
+        previousBadges: [String: ThreadBadgeKind]?,
+        currentSnapshot: DashboardSnapshot,
+        now: Date = Date()
+    ) -> (updatedBadges: [String: ThreadBadgeKind], alert: NotchEventAlert?) {
+        var nextBadges: [String: ThreadBadgeKind] = [:]
+        nextBadges.reserveCapacity(currentSnapshot.activeThreads.count + currentSnapshot.recentCompletedThreads.count)
+
+        for thread in currentSnapshot.recentCompletedThreads {
+            nextBadges[thread.id] = thread.badge
+        }
+        for thread in currentSnapshot.activeThreads {
+            nextBadges[thread.id] = thread.badge
+        }
+
+        guard let prev = previousBadges else {
+            return (nextBadges, nil)
+        }
+
+        // 1. Najwyższy priorytet: wątek właśnie przeszedł w stan wymagający inputu, akceptacji lub zgłosił błąd
+        for thread in currentSnapshot.activeThreads {
+            let oldBadge = prev[thread.id]
+            guard oldBadge != thread.badge else { continue }
+            switch thread.badge {
+            case .input:
+                return (nextBadges, NotchEventAlert(kind: .needsInput, thread: thread, triggeredAt: now))
+            case .approval:
+                return (nextBadges, NotchEventAlert(kind: .needsApproval, thread: thread, triggeredAt: now))
+            case .failed:
+                return (nextBadges, NotchEventAlert(kind: .threadFailed, thread: thread, triggeredAt: now))
+            default:
+                break
+            }
+        }
+
+        // 2. Wątek właśnie zakończył pracę (thread completed: working/preparing/waiting -> done)
+        let allCandidates = currentSnapshot.activeThreads + currentSnapshot.recentCompletedThreads
+        for thread in allCandidates where thread.badge == .done {
+            if let oldBadge = prev[thread.id] {
+                if oldBadge.isActivelyRunning {
+                    return (nextBadges, NotchEventAlert(kind: .threadCompleted, thread: thread, triggeredAt: now))
+                }
+            } else if now.timeIntervalSince(thread.updatedAt) <= 15.0 {
+                return (nextBadges, NotchEventAlert(kind: .threadCompleted, thread: thread, triggeredAt: now))
+            }
+        }
+
+        return (nextBadges, nil)
+    }
+}
+
+public struct DashboardSnapshot: Sendable, Equatable, Codable {
+    public let capturedAt: Date
+    public let environmentId: String
+    public let resolveEnvironmentId: String?
+    public let activeThreads: [T3ThreadSummary]
+    public let recentCompletedThreads: [T3ThreadSummary]
+    public let completedTodayCount: Int
+    public let resolve: ResolveQueueSnapshot
+    public let gpu: GPUQueueSnapshot
+    public let uploads: [UploadActivity]
+
+    public init(
+        capturedAt: Date = Date(),
+        environmentId: String = "",
+        resolveEnvironmentId: String? = nil,
+        activeThreads: [T3ThreadSummary] = [],
+        recentCompletedThreads: [T3ThreadSummary] = [],
+        completedTodayCount: Int = 0,
+        resolve: ResolveQueueSnapshot = ResolveQueueSnapshot(),
+        gpu: GPUQueueSnapshot = GPUQueueSnapshot(),
+        uploads: [UploadActivity] = []
+    ) {
+        self.capturedAt = capturedAt
+        self.environmentId = environmentId
+        self.resolveEnvironmentId = resolveEnvironmentId
+        self.activeThreads = activeThreads
+        self.recentCompletedThreads = recentCompletedThreads
+        self.completedTodayCount = completedTodayCount
+        self.resolve = resolve
+        self.gpu = gpu
+        self.uploads = uploads
+    }
+
+    public var effectiveResolveEnvironmentId: String {
+        if let rev = resolveEnvironmentId, !rev.isEmpty {
+            return rev
+        }
+        return environmentId
+    }
+
+    /// Scala lokalny snapshot (np. MacBook Pro) ze zdalnym snapshotem Studio (wątki + kolejki Resolve/GPU + wrzuty).
+    public static func merged(
+        local: DashboardSnapshot,
+        remote: DashboardSnapshot?,
+        remoteLabel: String = "Remote"
+    ) -> DashboardSnapshot {
+        guard let remote, !remote.environmentId.isEmpty, remote.environmentId != local.environmentId else {
+            return local
+        }
+
+        var seenActive = Set<String>()
+        var mergedActive: [T3ThreadSummary] = []
+        mergedActive.reserveCapacity(local.activeThreads.count + remote.activeThreads.count)
+
+        for t in local.activeThreads {
+            let key = "\(t.environmentId)|\(t.id)"
+            if seenActive.insert(key).inserted {
+                mergedActive.append(t)
+            }
+        }
+        for t in remote.activeThreads {
+            let key = "\(t.environmentId)|\(t.id)"
+            if seenActive.insert(key).inserted {
+                mergedActive.append(t.withSourceHostLabel(remoteLabel))
+            }
+        }
+        mergedActive.sort { lhs, rhs in
+            if lhs.badge.sortRank != rhs.badge.sortRank {
+                return lhs.badge.sortRank < rhs.badge.sortRank
+            }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+
+        var seenSettled = Set<String>()
+        var mergedSettled: [T3ThreadSummary] = []
+        mergedSettled.reserveCapacity(local.recentCompletedThreads.count + remote.recentCompletedThreads.count)
+        for t in local.recentCompletedThreads {
+            let key = "\(t.environmentId)|\(t.id)"
+            if seenSettled.insert(key).inserted {
+                mergedSettled.append(t)
+            }
+        }
+        for t in remote.recentCompletedThreads {
+            let key = "\(t.environmentId)|\(t.id)"
+            if seenSettled.insert(key).inserted {
+                mergedSettled.append(t.withSourceHostLabel(remoteLabel))
+            }
+        }
+        mergedSettled.sort { $0.updatedAt > $1.updatedAt }
+        if mergedSettled.count > 10 {
+            mergedSettled = Array(mergedSettled.prefix(10))
+        }
+
+        // Zasoby Resolve i GPU: na Booku używamy prawdziwego stanu ze Studio (chyba że lokalnie coś pracuje)
+        let localHasResolveActivity: Bool = {
+            if local.resolve.isBusyOrReserved || !local.resolve.tickets.isEmpty || !local.resolve.activeExports.isEmpty {
+                return true
+            }
+            if case .free(let last, _) = local.resolve.state, let last, !last.isEmpty {
+                return true
+            }
+            return false
+        }()
+        let useRemoteResolve = !localHasResolveActivity
+        let mergedResolve = useRemoteResolve ? remote.resolve : local.resolve
+        let mergedResolveEnv = useRemoteResolve ? remote.effectiveResolveEnvironmentId : local.effectiveResolveEnvironmentId
+
+        let localHasGPU = local.gpu.isBusy || !local.gpu.waitingTickets.isEmpty
+        let mergedGPU = localHasGPU ? local.gpu : remote.gpu
+        let mergedUploads = local.uploads + remote.uploads
+
+        return DashboardSnapshot(
+            capturedAt: max(local.capturedAt, remote.capturedAt),
+            environmentId: local.environmentId.isEmpty ? remote.environmentId : local.environmentId,
+            resolveEnvironmentId: mergedResolveEnv,
+            activeThreads: mergedActive,
+            recentCompletedThreads: mergedSettled,
+            completedTodayCount: local.completedTodayCount + remote.completedTodayCount,
+            resolve: mergedResolve,
+            gpu: mergedGPU,
+            uploads: mergedUploads
+        )
+    }
+
+    public func encodeNDJSONLine() -> Data? {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        guard var data = try? enc.encode(self) else { return nil }
+        data.append(0x0A)
+        return data
+    }
+
+    public static func decodeNDJSONLine(_ data: Data) -> DashboardSnapshot? {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode(DashboardSnapshot.self, from: data)
+    }
+
+    /// Porównuje zawartość widoczną w UI z pominięciem samego znacznika czasu `capturedAt`.
+    public func hasSameVisibleContent(as other: DashboardSnapshot) -> Bool {
+        environmentId == other.environmentId
+            && resolveEnvironmentId == other.resolveEnvironmentId
+            && activeThreads == other.activeThreads
+            && recentCompletedThreads == other.recentCompletedThreads
+            && completedTodayCount == other.completedTodayCount
+            && resolve == other.resolve
+            && gpu == other.gpu
+            && uploads == other.uploads
+    }
+
+    /// Czy którykolwiek widoczny licznik pokazuje sekundy (<60s) i wymaga częstszego odświeżenia zegara.
+    public func hasSubMinuteTimers(at now: Date) -> Bool {
+        if resolve.hasSecondLevelCountdown { return true }
+        if case .busy(_, _, _, let start?, _) = resolve.state, now.timeIntervalSince(start) < 60 {
+            return true
+        }
+        if let gpuStart = gpu.activeJob?.startedAt, now.timeIntervalSince(gpuStart) < 60 {
+            return true
+        }
+        for t in activeThreads {
+            if let s = t.startedAt, now.timeIntervalSince(s) < 60 {
+                return true
+            }
+        }
+        return false
+    }
+
+    public var attentionThreads: [T3ThreadSummary] {
+        activeThreads.filter(\.badge.needsUserAttention)
+    }
+
+    public var runningThreads: [T3ThreadSummary] {
+        activeThreads.filter(\.badge.isActivelyRunning)
+    }
+
+    public var totalQueuedItemsCount: Int {
+        resolve.tickets.count + gpu.waitingTickets.count
+    }
+
+    public var unsettledDoneThreads: [T3ThreadSummary] {
+        activeThreads.filter { $0.badge == .done && !$0.isSettled }
+    }
+
+    /// Pokazuje sekcję lokalnych kolejek (Resolve / GPU / Uploads) wyłącznie na maszynach, które z nich korzystają.
+    public var hasResourceQueuesToDisplay: Bool {
+        if resolve.isBusyOrReserved || !resolve.tickets.isEmpty || !resolve.activeExports.isEmpty {
+            return true
+        }
+        if case .free(let lastProject, _) = resolve.state, let lastProject, !lastProject.isEmpty {
+            return true
+        }
+        return gpu.isBusy || !gpu.waitingTickets.isEmpty || !uploads.isEmpty
+    }
+
+    public var isCompletelyIdle: Bool {
+        runningThreads.isEmpty
+            && attentionThreads.isEmpty
+            && !resolve.isBusyOrReserved
+            && resolve.tickets.isEmpty
+            && resolve.activeExports.isEmpty
+            && !gpu.isBusy
+            && gpu.waitingTickets.isEmpty
+            && uploads.isEmpty
+    }
+
+    public var glanceMode: MachineGlanceMode {
+        let attention = attentionThreads
+        if let first = attention.first {
+            return .needsYou(count: attention.count, primaryTitle: Self.compactTitle(first.title))
+        }
+
+        var parts: [String] = []
+        let running = runningThreads
+        if let first = running.first {
+            parts.append(Self.compactTitle(first.title))
+        }
+        if let proj = resolve.activeProjectLabel, parts.isEmpty {
+            parts.append("Resolve: \(Self.compactTitle(proj))")
+        }
+        if let job = gpu.activeJob, parts.isEmpty {
+            parts.append("GPU: \(Self.compactTitle(job.name))")
+        }
+        if let exp = resolve.activeExports.first, parts.isEmpty {
+            parts.append(L10n.pick("Export: \(Self.compactTitle(exp.name))", pl: "Eksport: \(Self.compactTitle(exp.name))"))
+        }
+        if let up = uploads.first, parts.isEmpty {
+            parts.append(L10n.pick("Upload: \(Self.compactTitle(up.label))", pl: "Wrzut: \(Self.compactTitle(up.label))"))
+        }
+
+        let workUnits = running.count
+            + (running.isEmpty && resolve.isBusyOrReserved ? 1 : 0)
+            + (running.isEmpty && gpu.isBusy ? 1 : 0)
+            + resolve.activeExports.count
+            + uploads.count
+
+        if workUnits > 0 || totalQueuedItemsCount > 0 {
+            let summary = parts.first ?? (totalQueuedItemsCount > 0 ? L10n.pick("Queue (\(totalQueuedItemsCount))", pl: "Kolejka (\(totalQueuedItemsCount))") : L10n.pick("Running", pl: "W toku"))
+            return .working(activeCount: max(1, running.count), summary: summary)
+        }
+
+        return .allClear(completedTodayCount: completedTodayCount)
+    }
+
+    public static func compactTitle(_ raw: String, maxLength: Int = 28) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxLength else { return trimmed }
+        let idx = trimmed.index(trimmed.startIndex, offsetBy: maxLength - 1)
+        return String(trimmed[..<idx]).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+public enum DurationFormatter {
+    public static func short(from start: Date?, now: Date = Date()) -> String? {
+        guard let start else { return nil }
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        if seconds < 60 {
+            return "\(seconds)s"
+        }
+        let minutes = seconds / 60
+        if minutes < 60 {
+            return "\(minutes)m"
+        }
+        let hours = minutes / 60
+        let remMin = minutes % 60
+        return remMin == 0 ? "\(hours)h" : "\(hours)h \(remMin)m"
+    }
+}
+
+public struct NotchDisplayGeometry: Sendable, Equatable {
+    public let closedHeight: Double
+    public let hardwareNotchWidth: Double
+
+    public init(closedHeight: Double = 30, hardwareNotchWidth: Double = 0) {
+        self.closedHeight = closedHeight
+        self.hardwareNotchWidth = max(0, hardwareNotchWidth)
+    }
+
+    public var hasHardwareNotch: Bool {
+        hardwareNotchWidth >= 60
+    }
+
+    public var expandedWidth: Double {
+        hasHardwareNotch ? max(500, hardwareNotchWidth + 280) : 468
+    }
+
+    public var canvasWidth: Double {
+        max(540, expandedWidth + 64)
+    }
+
+    public var compactLeftWingWidth: Double {
+        42
+    }
+
+    public static func resolve(
+        safeAreaTop: Double,
+        menuBarHeight: Double,
+        auxLeftMaxX: Double?,
+        auxRightMinX: Double?
+    ) -> NotchDisplayGeometry {
+        if safeAreaTop > 0, let leftMax = auxLeftMaxX, let rightMin = auxRightMinX, rightMin > leftMax {
+            return NotchDisplayGeometry(
+                closedHeight: max(30, safeAreaTop),
+                hardwareNotchWidth: rightMin - leftMax
+            )
+        }
+        let h = menuBarHeight > 0 ? min(36, max(28, menuBarHeight)) : 30
+        return NotchDisplayGeometry(closedHeight: h, hardwareNotchWidth: 0)
+    }
+}
+
+public enum NotchCardElevation {
+    /// Szuflada wychodzi nad aktywne okno podczas aktywnej interakcji (hover, kliknięcie, świeży alert sesji),
+    /// natomiast gdy widok jest wyłącznie przypięty w tle bez kursora na Notchu, schodzi pod aktywne okno.
+    public static func shouldFloatAboveWindows(
+        isHovered: Bool,
+        isClickExpanded: Bool,
+        isEventExpanded: Bool,
+        isPinned: Bool
+    ) -> Bool {
+        if isHovered || isClickExpanded || isEventExpanded {
+            return true
+        }
+        return !isPinned
+    }
+}
