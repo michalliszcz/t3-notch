@@ -7,9 +7,17 @@ cd "$ROOT"
 APP_NAME="T3 Notch"
 EXEC_NAME="T3Notch"
 BUNDLE_ID="dev.t3notch.app"
-VERSION="${VERSION:-0.3.4}"
+VERSION="${VERSION:-0.3.5}"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+
+# macOS 27 Command Line Tools ship SwiftUI headers referencing SwiftUIMacros (Xcode-only plugin).
+# Fall back to MacOSX26.sdk when building with CLT only and no explicit SDKROOT is set.
+if [ -z "${SDKROOT:-}" ] && [ "$(xcode-select -p 2>/dev/null || true)" = "/Library/Developer/CommandLineTools" ]; then
+  if [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk" ]; then
+    export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
+  fi
+fi
 
 echo "==> Building release ($EXEC_NAME)..."
 swift build -c release --arch arm64

@@ -68,7 +68,8 @@ public final class T3DatabaseReader: Sendable {
                 r.status,
                 COALESCE(json_extract(r.payload_json, '$.startedAt'), r.requested_at),
                 r.completed_at,
-                json_extract(pt.payload_json, '$.pendingBackgroundTasks')
+                json_extract(pt.payload_json, '$.pendingBackgroundTasks'),
+                json_extract(pt.payload_json, '$.goal.status')
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs r
                 ON r.run_id = (
@@ -134,6 +135,7 @@ public final class T3DatabaseReader: Sendable {
                 let runStartedIso = Self.columnString(stmt, 12)
                 let runCompletedIso = Self.columnString(stmt, 13)
                 let bgTasksJSON = Self.columnString(stmt, 14)
+                let hasActiveGoal = Self.columnString(stmt, 15) == "active"
 
                 let bgTasks = Self.extractBackgroundTasksFromArrayJSON(bgTasksJSON)
                 let awaitedBgTasks = bgTasks.filter { $0.awaited }
@@ -199,7 +201,8 @@ public final class T3DatabaseReader: Sendable {
                     updatedAt: updatedAt,
                     activeDetail: detail,
                     backgroundTaskCount: awaitedBgTasks.count,
-                    isSettled: isSettled
+                    isSettled: isSettled,
+                    hasActiveGoal: hasActiveGoal
                 )
 
                 // 1:1 jak T3 Code: nierozliczone wątki (oraz wątki nadal pracujące) siedzą w Active; do Settled trafiają ukończone po Settle.
@@ -227,7 +230,7 @@ public final class T3DatabaseReader: Sendable {
         }
     }
 
-    private static func resolveBadge(
+    public static func resolveBadge(
         runStatus: String?,
         openRequestKind: String?,
         hasAwaitedBackgroundTasks: Bool,

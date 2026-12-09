@@ -36,14 +36,22 @@ public final class SnapshotCollector: Sendable {
 @MainActor
 public final class DirectoryWatcher {
     private let targetURLs: [URL]
+    private let dynamicURLProvider: (@MainActor () -> [URL])?
     private var activeSources: [URL: DispatchSourceFileSystemObject] = [:]
+    private var dynamicURLs: Set<URL> = []
     private var throttleTask: Task<Void, Never>?
     private var lastEmitTime: Date = .distantPast
     private let minInterval: TimeInterval = 0.35
     private let onChange: @MainActor () -> Void
 
-    public init(urls: [URL], ensureDirectories: [URL] = [], onChange: @escaping @MainActor () -> Void) {
+    public init(
+        urls: [URL],
+        ensureDirectories: [URL] = [],
+        dynamicURLProvider: (@MainActor () -> [URL])? = nil,
+        onChange: @escaping @MainActor () -> Void
+    ) {
         self.targetURLs = urls
+        self.dynamicURLProvider = dynamicURLProvider
         self.onChange = onChange
         for dir in ensureDirectories {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -54,6 +62,18 @@ public final class DirectoryWatcher {
     public func rebindMissingSources() {
         for url in targetURLs where activeSources[url] == nil {
             bind(url: url)
+        }
+        if let provider = dynamicURLProvider {
+            let nextDynamic = Set(provider())
+            for stale in dynamicURLs.subtracting(nextDynamic) {
+                if let removed = activeSources.removeValue(forKey: stale) {
+                    removed.cancel()
+                }
+            }
+            dynamicURLs = nextDynamic
+            for url in nextDynamic where activeSources[url] == nil {
+                bind(url: url)
+            }
         }
     }
 
@@ -105,5 +125,6 @@ public final class DirectoryWatcher {
             src.cancel()
         }
         activeSources.removeAll()
+        dynamicURLs.removeAll()
     }
 }

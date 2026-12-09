@@ -68,6 +68,14 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
     public let deepLinkURL: URL?
     public let webLinkURL: URL?
     public let sourceHostLabel: String?
+    public let hasActiveGoal: Bool
+
+    public var badgeLabel: String {
+        if badge == .working && hasActiveGoal {
+            return "Goal"
+        }
+        return badge.labelPL
+    }
 
     public init(
         id: String,
@@ -83,7 +91,8 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
         isSettled: Bool,
         deepLinkURL: URL? = nil,
         webLinkURL: URL? = nil,
-        sourceHostLabel: String? = nil
+        sourceHostLabel: String? = nil,
+        hasActiveGoal: Bool = false
     ) {
         self.id = id
         self.environmentId = environmentId
@@ -99,6 +108,34 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
         self.deepLinkURL = deepLinkURL ?? T3DeepLink.appURL(environmentId: environmentId, threadId: id)
         self.webLinkURL = webLinkURL ?? T3DeepLink.webURL(environmentId: environmentId, threadId: id)
         self.sourceHostLabel = sourceHostLabel
+        self.hasActiveGoal = hasActiveGoal
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, environmentId, title, projectTitle, modelLabel, badge
+        case startedAt, updatedAt, activeDetail, backgroundTaskCount, isSettled
+        case deepLinkURL, webLinkURL, sourceHostLabel, hasActiveGoal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let environmentId = try c.decode(String.self, forKey: .environmentId)
+        self.id = id
+        self.environmentId = environmentId
+        self.title = try c.decode(String.self, forKey: .title)
+        self.projectTitle = try c.decode(String.self, forKey: .projectTitle)
+        self.modelLabel = try c.decode(String.self, forKey: .modelLabel)
+        self.badge = try c.decode(ThreadBadgeKind.self, forKey: .badge)
+        self.startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.activeDetail = try c.decodeIfPresent(String.self, forKey: .activeDetail)
+        self.backgroundTaskCount = try c.decode(Int.self, forKey: .backgroundTaskCount)
+        self.isSettled = try c.decode(Bool.self, forKey: .isSettled)
+        self.deepLinkURL = try c.decodeIfPresent(URL.self, forKey: .deepLinkURL) ?? T3DeepLink.appURL(environmentId: environmentId, threadId: id)
+        self.webLinkURL = try c.decodeIfPresent(URL.self, forKey: .webLinkURL) ?? T3DeepLink.webURL(environmentId: environmentId, threadId: id)
+        self.sourceHostLabel = try c.decodeIfPresent(String.self, forKey: .sourceHostLabel)
+        self.hasActiveGoal = try c.decodeIfPresent(Bool.self, forKey: .hasActiveGoal) ?? false
     }
 
     public func withSourceHostLabel(_ label: String?) -> T3ThreadSummary {
@@ -116,7 +153,8 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
             isSettled: isSettled,
             deepLinkURL: deepLinkURL,
             webLinkURL: webLinkURL,
-            sourceHostLabel: label
+            sourceHostLabel: label,
+            hasActiveGoal: hasActiveGoal
         )
     }
 }
@@ -414,6 +452,18 @@ public enum NotchEventDetector {
     }
 }
 
+public struct RemoteEnvironmentSnapshot: Sendable, Equatable {
+    public let environmentId: String
+    public let label: String
+    public let snapshot: DashboardSnapshot
+
+    public init(environmentId: String, label: String, snapshot: DashboardSnapshot) {
+        self.environmentId = environmentId
+        self.label = label
+        self.snapshot = snapshot
+    }
+}
+
 public struct DashboardSnapshot: Sendable, Equatable, Codable {
     public let capturedAt: Date
     public let environmentId: String
@@ -454,19 +504,42 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
         return environmentId
     }
 
-    /// Scala lokalny snapshot (np. MacBook Pro) ze zdalnym snapshotem Studio (wątki + kolejki Resolve/GPU + wrzuty).
+    /// Scala lokalny snapshot (np. MacBook Pro) z jednym zdalnym snapshotem Studio.
     public static func merged(
         local: DashboardSnapshot,
         remote: DashboardSnapshot?,
         remoteLabel: String = "Remote"
     ) -> DashboardSnapshot {
-        guard let remote, !remote.environmentId.isEmpty, remote.environmentId != local.environmentId else {
+        guard let remote, !remote.environmentId.isEmpty else {
             return local
         }
+        return merged(
+            local: local,
+            remotes: [RemoteEnvironmentSnapshot(environmentId: remote.environmentId, label: remoteLabel, snapshot: remote)]
+        )
+    }
+
+    /// Scala lokalny snapshot z dowolną liczbą zdalnych environmentów (np. T3 Code Desktop cache + opcjonalny SSH host).
+    /// Wcześniejsze pozycje w `remotes` mają pierwszeństwo dla tego samego `environmentId`.
+    public static func merged(
+        local: DashboardSnapshot,
+        remotes: [RemoteEnvironmentSnapshot]
+    ) -> DashboardSnapshot {
+        var uniqueRemotes: [RemoteEnvironmentSnapshot] = []
+        var seenEnvs = Set<String>()
+        if !local.environmentId.isEmpty {
+            seenEnvs.insert(local.environmentId)
+        }
+        for r in remotes {
+            let envId = r.environmentId.isEmpty ? r.snapshot.environmentId : r.environmentId
+            guard !envId.isEmpty, seenEnvs.insert(envId).inserted else { continue }
+            uniqueRemotes.append(r)
+        }
+        guard !uniqueRemotes.isEmpty else { return local }
 
         var seenActive = Set<String>()
         var mergedActive: [T3ThreadSummary] = []
-        mergedActive.reserveCapacity(local.activeThreads.count + remote.activeThreads.count)
+        mergedActive.reserveCapacity(local.activeThreads.count + uniqueRemotes.reduce(0) { $0 + $1.snapshot.activeThreads.count })
 
         for t in local.activeThreads {
             let key = "\(t.environmentId)|\(t.id)"
@@ -474,10 +547,12 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
                 mergedActive.append(t)
             }
         }
-        for t in remote.activeThreads {
-            let key = "\(t.environmentId)|\(t.id)"
-            if seenActive.insert(key).inserted {
-                mergedActive.append(t.withSourceHostLabel(remoteLabel))
+        for remote in uniqueRemotes {
+            for t in remote.snapshot.activeThreads {
+                let key = "\(t.environmentId)|\(t.id)"
+                if seenActive.insert(key).inserted {
+                    mergedActive.append(t.withSourceHostLabel(remote.label))
+                }
             }
         }
         mergedActive.sort { lhs, rhs in
@@ -489,17 +564,19 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
 
         var seenSettled = Set<String>()
         var mergedSettled: [T3ThreadSummary] = []
-        mergedSettled.reserveCapacity(local.recentCompletedThreads.count + remote.recentCompletedThreads.count)
+        mergedSettled.reserveCapacity(local.recentCompletedThreads.count + uniqueRemotes.reduce(0) { $0 + $1.snapshot.recentCompletedThreads.count })
         for t in local.recentCompletedThreads {
             let key = "\(t.environmentId)|\(t.id)"
             if seenSettled.insert(key).inserted {
                 mergedSettled.append(t)
             }
         }
-        for t in remote.recentCompletedThreads {
-            let key = "\(t.environmentId)|\(t.id)"
-            if seenSettled.insert(key).inserted {
-                mergedSettled.append(t.withSourceHostLabel(remoteLabel))
+        for remote in uniqueRemotes {
+            for t in remote.snapshot.recentCompletedThreads {
+                let key = "\(t.environmentId)|\(t.id)"
+                if seenSettled.insert(key).inserted {
+                    mergedSettled.append(t.withSourceHostLabel(remote.label))
+                }
             }
         }
         mergedSettled.sort { $0.updatedAt > $1.updatedAt }
@@ -507,31 +584,49 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
             mergedSettled = Array(mergedSettled.prefix(10))
         }
 
-        // Zasoby Resolve i GPU: na Booku używamy prawdziwego stanu ze Studio (chyba że lokalnie coś pracuje)
-        let localHasResolveActivity: Bool = {
-            if local.resolve.isBusyOrReserved || !local.resolve.tickets.isEmpty || !local.resolve.activeExports.isEmpty {
+        // Zasoby Resolve i GPU: lokalne mają pierwszeństwo, w przeciwnym razie pierwszy zdalny host z aktywnym stanem/historią kolejek
+        func hasResolveInfo(_ resolve: ResolveQueueSnapshot) -> Bool {
+            if resolve.isBusyOrReserved || !resolve.tickets.isEmpty || !resolve.activeExports.isEmpty {
                 return true
             }
-            if case .free(let last, _) = local.resolve.state, let last, !last.isEmpty {
+            if case .free(let last, _) = resolve.state, let last, !last.isEmpty {
                 return true
             }
             return false
-        }()
-        let useRemoteResolve = !localHasResolveActivity
-        let mergedResolve = useRemoteResolve ? remote.resolve : local.resolve
-        let mergedResolveEnv = useRemoteResolve ? remote.effectiveResolveEnvironmentId : local.effectiveResolveEnvironmentId
+        }
 
-        let localHasGPU = local.gpu.isBusy || !local.gpu.waitingTickets.isEmpty
-        let mergedGPU = localHasGPU ? local.gpu : remote.gpu
-        let mergedUploads = local.uploads + remote.uploads
+        var mergedResolve = local.resolve
+        var mergedResolveEnv = local.effectiveResolveEnvironmentId
+        if !hasResolveInfo(local.resolve),
+           let remoteWithResolve = uniqueRemotes.first(where: { hasResolveInfo($0.snapshot.resolve) }) {
+            mergedResolve = remoteWithResolve.snapshot.resolve
+            mergedResolveEnv = remoteWithResolve.snapshot.effectiveResolveEnvironmentId
+        }
+
+        var mergedGPU = local.gpu
+        if !local.gpu.isBusy && local.gpu.waitingTickets.isEmpty,
+           let remoteWithGPU = uniqueRemotes.first(where: { $0.snapshot.gpu.isBusy || !$0.snapshot.gpu.waitingTickets.isEmpty }) {
+            mergedGPU = remoteWithGPU.snapshot.gpu
+        }
+
+        var mergedUploads = local.uploads
+        var maxCaptured = local.capturedAt
+        var totalCompletedToday = local.completedTodayCount
+        for remote in uniqueRemotes {
+            mergedUploads.append(contentsOf: remote.snapshot.uploads)
+            if remote.snapshot.capturedAt > maxCaptured {
+                maxCaptured = remote.snapshot.capturedAt
+            }
+            totalCompletedToday += remote.snapshot.completedTodayCount
+        }
 
         return DashboardSnapshot(
-            capturedAt: max(local.capturedAt, remote.capturedAt),
-            environmentId: local.environmentId.isEmpty ? remote.environmentId : local.environmentId,
+            capturedAt: maxCaptured,
+            environmentId: local.environmentId.isEmpty ? (uniqueRemotes.first?.environmentId ?? "") : local.environmentId,
             resolveEnvironmentId: mergedResolveEnv,
             activeThreads: mergedActive,
             recentCompletedThreads: mergedSettled,
-            completedTodayCount: local.completedTodayCount + remote.completedTodayCount,
+            completedTodayCount: totalCompletedToday,
             resolve: mergedResolve,
             gpu: mergedGPU,
             uploads: mergedUploads

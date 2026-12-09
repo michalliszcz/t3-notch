@@ -488,4 +488,346 @@ struct T3NotchCoreTests {
         #expect(RemoteStudioConfig.isSafeThreadId("mcp:f552dc2c-84a5-4773-9068-744caeaa8ad6"))
         #expect(!RemoteStudioConfig.isSafeThreadId("abc; rm -rf /"))
     }
+
+    @Test func snappyDecoderHandlesLiteralsCopiesAndOverlappingRLE() throws {
+        // Construct a valid Snappy stream encoding "ABCDE" + RLE copy of "AB" repeated 6 times -> "ABCDEABABAB" (len 11)
+        // Wait: overlapping RLE: offset=2, len=6 after "ABCDE" -> copies "DE" x 3 = "ABCDEDEDEDE" (len 11)
+        var encoded = Data()
+        encoded.append(11) // uncompressed length = 11
+        encoded.append(UInt8((5 - 1) << 2)) // literal of length 5
+        encoded.append(contentsOf: Array("ABCDE".utf8))
+        // Copy with 1-byte offset: tagType=1, len=6 -> ((6-4)<<2) | 1 = 0x09, offset=2
+        encoded.append(0x09)
+        encoded.append(0x02)
+
+        let decoded = try #require(SnappyDecoder.decompress(encoded))
+        #expect(String(data: decoded, encoding: .utf8) == "ABCDEDEDEDE")
+
+        // Invalid offset (offset > outPos) must fail safely without crashing
+        let bad = Data([10, 0x00, 0x41, 0x05, 0x10])
+        #expect(SnappyDecoder.decompress(bad) == nil)
+    }
+
+    @Test func v8StringExtractorHandlesBlinkEnvelopeOneByteAndTwoByteStrings() throws {
+        let jsonStr = #"{"schemaVersion":3,"environmentId":"env-1"}"#
+
+        // TwoByteString (UTF-16LE) wrapped in Blink 0xFF 0x15 + trailer + V8 0xFF 0x10 + pad 0x00 + 0x63
+        let utf16 = Data(jsonStr.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+        var blinkTwoByte = Data([0xFF, 0x15, 0xFE])
+        blinkTwoByte.append(Data(repeating: 0x00, count: 12))
+        blinkTwoByte.append(contentsOf: [0xFF, 0x10, 0x00, 0x63])
+        appendTestVarint(UInt64(utf16.count), to: &blinkTwoByte)
+        blinkTwoByte.append(utf16)
+
+        let extractedTwoByte = try #require(T3DesktopCacheReader.extractV8JSONStringData(from: blinkTwoByte))
+        #expect(String(data: extractedTwoByte, encoding: .utf8) == jsonStr)
+
+        // OneByteString (0x22)
+        var blinkOneByte = Data([0xFF, 0x15, 0xFF, 0x10, 0x22])
+        appendTestVarint(UInt64(jsonStr.utf8.count), to: &blinkOneByte)
+        blinkOneByte.append(Data(jsonStr.utf8))
+
+        let extractedOneByte = try #require(T3DesktopCacheReader.extractV8JSONStringData(from: blinkOneByte))
+        #expect(String(data: extractedOneByte, encoding: .utf8) == jsonStr)
+    }
+
+    @Test func desktopCacheReaderReadsMultiEnvWALExternalBlobAndRespectsRunningGuard() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3idb-\(UUID().uuidString)")
+        let ldbDir = tmp.appendingPathComponent("IndexedDB/t3code_app_0.indexeddb.leveldb")
+        let blobDir = tmp.appendingPathComponent("IndexedDB/t3code_app_0.indexeddb.blob/1/00")
+        try FileManager.default.createDirectory(at: ldbDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: blobDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let now = T3DatabaseReader.parseISODate("2026-12-09T18:35:00Z")!
+
+        // Build WAL with:
+        // - Metadata: store 2 = "shell", store 4 = "server-config"
+        // - server-config for env-studio ("Studio") and env-vps ("Build Box")
+        // - shell for env-local (should be excluded), env-studio (inline Snappy), env-vps (external blob #42 -> 1/00/2a)
+        let studioConfigJSON = #"{"schemaVersion":1,"environmentId":"env-studio","config":{"environment":{"environmentId":"env-studio","label":"Studio"}}}"#
+        let vpsConfigJSON = #"{"schemaVersion":1,"environmentId":"env-vps","config":{"environment":{"environmentId":"env-vps","label":"Build Box"}}}"#
+
+        let localShellJSON = """
+        {"schemaVersion":3,"environmentId":"env-local","snapshot":{"schemaVersion":2,"projects":[{"id":"p0","title":"Laptop"}],"threads":[
+            {"id":"local-1","projectId":"p0","title":"Local Thread","status":"running","activityRunStatus":"running","updatedAt":"2026-12-09T18:34:00Z","modelSelection":{"model":"gemini-4-neon"},"lineage":{"parentThreadId":null}}
+        ]}}
+        """
+
+        let studioShellJSON = """
+        {"schemaVersion":3,"environmentId":"env-studio","snapshot":{"schemaVersion":2,"projects":[{"id":"p1","title":"acme-web"}],"threads":[
+            {"id":"st-goal","projectId":"p1","title":"Speed optimization","status":"running","activityRunStatus":"running","activityRunStartedAt":"2026-12-09T18:20:00Z","updatedAt":"2026-12-09T18:34:30Z","modelSelection":{"model":"gemini-4-neon"},"goal":{"objective":"Make it fast","status":"active"},"lineage":{"parentThreadId":null}},
+            {"id":"st-input","projectId":"p1","title":"Need API choice","status":"completed","pendingRuntimeRequest":{"kind":"user_input"},"updatedAt":"2026-12-09T18:33:00Z","modelSelection":{"model":"claude-opus-5-5"},"lineage":{"parentThreadId":null}},
+            {"id":"st-sub","projectId":"p1","title":"Child worker","status":"running","activityRunStatus":"running","updatedAt":"2026-12-09T18:34:40Z","lineage":{"parentThreadId":"st-goal"}},
+            {"id":"st-snoozed","projectId":"p1","title":"Snoozed thread","status":"completed","snoozedUntil":"2026-12-10T10:00:00Z","updatedAt":"2026-12-09T18:00:00Z","lineage":{"parentThreadId":null}},
+            {"id":"st-settled","projectId":"p1","title":"Old settled","status":"completed","settledOverride":"settled","settledAt":"2026-12-09T17:00:00Z","updatedAt":"2026-12-09T17:00:00Z","lineage":{"parentThreadId":null}}
+        ]}}
+        """
+
+        let vpsShellJSON = """
+        {"schemaVersion":3,"environmentId":"env-vps","snapshot":{"schemaVersion":2,"projects":[{"id":"p2","title":"deploy-api"}],"threads":[
+            {"id":"vps-1","projectId":"p2","title":"Nightly build","status":"running","activityRunStatus":"running","updatedAt":"2026-12-09T18:34:50Z","modelSelection":{"model":"claude-sonnet-5-5"},"lineage":{"parentThreadId":null}}
+        ]}}
+        """
+
+        // Write external blob file 0x2a (42) containing Snappy-wrapped Blink V8 string
+        let vpsExternalPayload = makeSnappyBlinkEnvelope(jsonString: vpsShellJSON)
+        try vpsExternalPayload.write(to: blobDir.appendingPathComponent("2a"))
+
+        // Build LevelDB WriteBatch ops
+        var ops: [(isPresent: Bool, key: Data, value: Data)] = [
+            // Metadata: store 2 = "shell", store 4 = "server-config"
+            (true, Data([0x00, 0x01, 0x00, 0x00, 0x32, 0x02, 0x00]), encodeUTF16BE("shell")),
+            (true, Data([0x00, 0x01, 0x00, 0x00, 0x32, 0x04, 0x00]), encodeUTF16BE("server-config")),
+            // Server configs
+            (true, makeIDBDataKey(db: 1, store: 4, index: 1, key: "env-studio"), makeIDBInlineSnappyValue(version: 1, jsonString: studioConfigJSON)),
+            (true, makeIDBDataKey(db: 1, store: 4, index: 1, key: "env-vps"), makeIDBInlineSnappyValue(version: 2, jsonString: vpsConfigJSON)),
+            // Shells: local + studio inline + vps external blob
+            (true, makeIDBDataKey(db: 1, store: 2, index: 1, key: "env-local"), makeIDBInlineSnappyValue(version: 3, jsonString: localShellJSON)),
+            (true, makeIDBDataKey(db: 1, store: 2, index: 1, key: "env-studio"), makeIDBInlineSnappyValue(version: 4, jsonString: studioShellJSON)),
+            (true, makeIDBDataKey(db: 1, store: 2, index: 1, key: "env-vps"), Data([0x05, 0xFF, 0x11, 0x01, 0x64, 0x00])),
+            (true, makeIDBDataKey(db: 1, store: 2, index: 3, key: "env-vps"), Data([0x00, 42])),
+        ]
+
+        let batch1 = makeWriteBatch(baseSeq: 100, ops: ops)
+        let walData = makeLevelDBLogRecord(payload: batch1)
+        try walData.write(to: ldbDir.appendingPathComponent("000005.log"))
+
+        // When desktop app is NOT running -> must return empty to prevent stale threads
+        let stoppedReader = T3DesktopCacheReader(desktopDataDir: tmp, isDesktopAppRunning: { false })
+        #expect(stoppedReader.readRemoteEnvironments(excluding: "env-local", now: now).isEmpty)
+
+        // When desktop app IS running -> returns both Studio and Build Box, excludes env-local
+        let reader = T3DesktopCacheReader(desktopDataDir: tmp, isDesktopAppRunning: { true })
+        let remotes = reader.readRemoteEnvironments(excluding: "env-local", now: now)
+        #expect(remotes.count == 2)
+        #expect(remotes.map(\.label) == ["Build Box", "Studio"])
+
+        let vps = try #require(remotes.first { $0.environmentId == "env-vps" })
+        #expect(vps.snapshot.activeThreads.count == 1)
+        #expect(vps.snapshot.activeThreads[0].title == "Nightly build")
+        #expect(vps.snapshot.activeThreads[0].badge == .working)
+        #expect(vps.snapshot.activeThreads[0].deepLinkURL?.absoluteString == "t3code://threads/env-vps/vps-1")
+
+        let studio = try #require(remotes.first { $0.environmentId == "env-studio" })
+        // Active: st-input (rank 1), st-goal (rank 3); subagent & snoozed skipped; st-settled in recentCompleted
+        #expect(studio.snapshot.activeThreads.count == 2)
+        #expect(studio.snapshot.activeThreads[0].id == "st-input")
+        #expect(studio.snapshot.activeThreads[0].badge == .input)
+        #expect(studio.snapshot.activeThreads[1].id == "st-goal")
+        #expect(studio.snapshot.activeThreads[1].badge == .working)
+        #expect(studio.snapshot.activeThreads[1].hasActiveGoal)
+        #expect(studio.snapshot.activeThreads[1].badgeLabel == "Goal")
+        #expect(studio.snapshot.recentCompletedThreads.count == 1)
+        #expect(studio.snapshot.recentCompletedThreads[0].id == "st-settled")
+
+        // Tombstone deletion of env-vps in a newer WAL record removes it cleanly
+        ops = [(false, makeIDBDataKey(db: 1, store: 2, index: 1, key: "env-vps"), Data())]
+        let batch2 = makeWriteBatch(baseSeq: 200, ops: ops)
+        var walWithDelete = walData
+        walWithDelete.append(makeLevelDBLogRecord(payload: batch2))
+        try walWithDelete.write(to: ldbDir.appendingPathComponent("000005.log"))
+
+        let afterDelete = reader.readRemoteEnvironments(excluding: "env-local", now: now)
+        #expect(afterDelete.map(\.environmentId) == ["env-studio"])
+    }
+
+    @Test func sqliteReaderReadsActiveGoalBadge() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3db-goal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        try "env-local".write(to: tmp.appendingPathComponent("environment-id"), atomically: true, encoding: .utf8)
+        let dbPath = tmp.appendingPathComponent("statev2.sqlite").path
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+
+        let schema = """
+        CREATE TABLE projection_projects (project_id TEXT, title TEXT, deleted_at TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT,
+            deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT, thread_id TEXT, ordinal INTEGER, status TEXT,
+            requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads (
+            provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runtime_requests (
+            thread_id TEXT, kind TEXT, status TEXT, resolved_at TEXT, created_at TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+            run_id TEXT, ordinal INTEGER, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+        );
+        INSERT INTO projection_projects VALUES ('p1', 'acme-web', NULL);
+        INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-goal', '{"goal":{"objective":"Optimize","status":"active"}}');
+        INSERT INTO orchestration_v2_projection_threads VALUES (
+            't-goal', 'p1', 'Long running goal', '2026-12-09T18:30:00Z', NULL, NULL, 'pt-goal',
+            '{"modelSelection":{"model":"gemini-4-neon"},"lineage":{"parentThreadId":null}}'
+        );
+        INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 't-goal', 1, 'running', '2026-12-09T18:20:00Z', NULL, '{"startedAt":"2026-12-09T18:20:00Z"}');
+        """
+        #expect(sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK)
+
+        let reader = T3DatabaseReader(userDataDir: tmp)
+        let res = reader.readThreads(now: T3DatabaseReader.parseISODate("2026-12-09T18:35:00Z")!)
+        #expect(res.active.count == 1)
+        #expect(res.active[0].hasActiveGoal)
+        #expect(res.active[0].badgeLabel == "Goal")
+    }
+
+    @Test func mergedMultiEnvironmentPrefersEarlierSourceAndIncludesThirdEnvironment() {
+        let now = Date(timeIntervalSince1970: 1_796_375_000)
+        let localSnap = DashboardSnapshot(capturedAt: now, environmentId: "env-book")
+
+        let sshStudioThread = T3ThreadSummary(
+            id: "s1", environmentId: "env-studio", title: "From SSH",
+            projectTitle: "Studio", modelLabel: "Opus 5.5", badge: .working,
+            startedAt: now, updatedAt: now, activeDetail: "Live turn detail",
+            backgroundTaskCount: 0, isSettled: false
+        )
+        let sshStudioSnap = DashboardSnapshot(
+            capturedAt: now, environmentId: "env-studio", activeThreads: [sshStudioThread],
+            resolve: ResolveQueueSnapshot(state: .busy(owner: "t3:s1", threadId: "s1", project: "Edit", startedAt: now, pid: 1))
+        )
+
+        let cacheStudioThread = T3ThreadSummary(
+            id: "s1", environmentId: "env-studio", title: "From Cache",
+            projectTitle: "Studio", modelLabel: "Opus 5.5", badge: .working,
+            startedAt: now, updatedAt: now, activeDetail: nil,
+            backgroundTaskCount: 0, isSettled: false
+        )
+        let cacheStudioSnap = DashboardSnapshot(capturedAt: now, environmentId: "env-studio", activeThreads: [cacheStudioThread])
+
+        let vpsThread = T3ThreadSummary(
+            id: "v1", environmentId: "env-vps", title: "Build worker",
+            projectTitle: "api", modelLabel: "Sonnet 5.5", badge: .working,
+            startedAt: now, updatedAt: now.addingTimeInterval(-10), activeDetail: nil,
+            backgroundTaskCount: 0, isSettled: false
+        )
+        let vpsSnap = DashboardSnapshot(capturedAt: now, environmentId: "env-vps", activeThreads: [vpsThread])
+
+        let merged = DashboardSnapshot.merged(local: localSnap, remotes: [
+            RemoteEnvironmentSnapshot(environmentId: "env-studio", label: "Studio", snapshot: sshStudioSnap),
+            RemoteEnvironmentSnapshot(environmentId: "env-studio", label: "Studio Cache", snapshot: cacheStudioSnap),
+            RemoteEnvironmentSnapshot(environmentId: "env-vps", label: "Build Box", snapshot: vpsSnap),
+        ])
+
+        #expect(merged.activeThreads.count == 2)
+        let studioMerged = merged.activeThreads.first { $0.environmentId == "env-studio" }
+        #expect(studioMerged?.title == "From SSH")
+        #expect(studioMerged?.activeDetail == "Live turn detail")
+        #expect(merged.resolve.isBusyOrReserved)
+        let vpsMerged = merged.activeThreads.first { $0.environmentId == "env-vps" }
+        #expect(vpsMerged?.sourceHostLabel == "Build Box")
+    }
+
+    @Test func emptyEksportDirectoryDoesNotTriggerLocalQueues() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3queues-empty-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent(".local/state/eksport-dostawa"), withIntermediateDirectories: true)
+
+        let reader = StudioQueuesReader(homeDir: tmp)
+        #expect(!reader.hasConfiguredLocalQueues)
+
+        try "{}".write(to: tmp.appendingPathComponent(".local/state/eksport-dostawa/job1.json"), atomically: true, encoding: .utf8)
+        #expect(reader.hasConfiguredLocalQueues)
+    }
+
+    // MARK: - LevelDB / Chromium IDB Test Fixtures
+
+    private func appendTestVarint(_ value: UInt64, to data: inout Data) {
+        var v = value
+        while v >= 0x80 {
+            data.append(UInt8((v & 0x7F) | 0x80))
+            v >>= 7
+        }
+        data.append(UInt8(v))
+    }
+
+    private func encodeUTF16BE(_ str: String) -> Data {
+        Data(str.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+    }
+
+    private func makeIDBDataKey(db: UInt8, store: UInt8, index: UInt8, key: String) -> Data {
+        var d = Data([0x00, db, store, index, 0x01])
+        appendTestVarint(UInt64(key.utf16.count), to: &d)
+        d.append(encodeUTF16BE(key))
+        return d
+    }
+
+    private func snappyEncodeUncompressed(_ raw: Data) -> Data {
+        var out = Data()
+        appendTestVarint(UInt64(raw.count), to: &out)
+        var offset = 0
+        while offset < raw.count {
+            let chunk = min(60, raw.count - offset)
+            out.append(UInt8((chunk - 1) << 2))
+            out.append(raw.subdata(in: offset..<(offset + chunk)))
+            offset += chunk
+        }
+        return out
+    }
+
+    private func makeSnappyBlinkEnvelope(jsonString: String) -> Data {
+        let utf16 = Data(jsonString.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+        var blink = Data([0xFF, 0x15, 0xFE])
+        blink.append(Data(repeating: 0x00, count: 12))
+        blink.append(contentsOf: [0xFF, 0x10, 0x00, 0x63])
+        appendTestVarint(UInt64(utf16.count), to: &blink)
+        blink.append(utf16)
+
+        var wrapped = Data([0xFF, 0x11, 0x02])
+        wrapped.append(snappyEncodeUncompressed(blink))
+        return wrapped
+    }
+
+    private func makeIDBInlineSnappyValue(version: UInt64, jsonString: String) -> Data {
+        var out = Data()
+        appendTestVarint(version, to: &out)
+        out.append(makeSnappyBlinkEnvelope(jsonString: jsonString))
+        return out
+    }
+
+    private func makeWriteBatch(baseSeq: UInt64, ops: [(isPresent: Bool, key: Data, value: Data)]) -> Data {
+        var batch = Data()
+        var seqLE = baseSeq.littleEndian
+        var cntLE = UInt32(ops.count).littleEndian
+        withUnsafeBytes(of: &seqLE) { batch.append(contentsOf: $0) }
+        withUnsafeBytes(of: &cntLE) { batch.append(contentsOf: $0) }
+        for op in ops {
+            batch.append(op.isPresent ? 1 : 0)
+            appendTestVarint(UInt64(op.key.count), to: &batch)
+            batch.append(op.key)
+            if op.isPresent {
+                appendTestVarint(UInt64(op.value.count), to: &batch)
+                batch.append(op.value)
+            }
+        }
+        return batch
+    }
+
+    private func makeLevelDBLogRecord(payload: Data) -> Data {
+        var out = Data()
+        let maxChunk = 32_768 - 7
+        var offset = 0
+        var first = true
+        while offset < payload.count || first {
+            let chunkLen = min(maxChunk, payload.count - offset)
+            let isLast = (offset + chunkLen) >= payload.count
+            let rtype: UInt8 = first && isLast ? 1 : (first ? 2 : (isLast ? 4 : 3))
+            // 4-byte CRC placeholder (reader skips CRC), 2-byte length LE, 1-byte type
+            out.append(contentsOf: [0, 0, 0, 0, UInt8(chunkLen & 0xFF), UInt8((chunkLen >> 8) & 0xFF), rtype])
+            if chunkLen > 0 {
+                out.append(payload.subdata(in: offset..<(offset + chunkLen)))
+            }
+            offset += chunkLen
+            first = false
+            if offset >= payload.count { break }
+        }
+        return out
+    }
 }

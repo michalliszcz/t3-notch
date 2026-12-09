@@ -18,10 +18,16 @@ public struct StudioQueuesReader: Sendable {
 
     public var hasConfiguredLocalQueues: Bool {
         let fm = FileManager.default
-        return fm.fileExists(atPath: resolveLockURL.path)
+        if fm.fileExists(atPath: resolveLockURL.path)
             || fm.fileExists(atPath: resolveQueueDir.path)
-            || fm.fileExists(atPath: gpuQueueDir.path)
-            || fm.fileExists(atPath: eksportDir.path)
+            || fm.fileExists(atPath: gpuQueueDir.path) {
+            return true
+        }
+        if let files = try? fm.contentsOfDirectory(atPath: eksportDir.path),
+           files.contains(where: { $0.hasSuffix(".json") && !$0.hasPrefix(".") }) {
+            return true
+        }
+        return false
     }
 
     public func readResolveSnapshot(now: Date = Date()) -> ResolveQueueSnapshot {

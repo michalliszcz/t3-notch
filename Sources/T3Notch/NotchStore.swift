@@ -37,9 +37,10 @@ final class NotchStore {
     }
     var now: Date = Date()
 
-    /// Zdalny host Studio (automatycznie wykryty na MacBooku Pro z `~/.ssh/config`)
+    /// Zdalny host Studio (opcjonalny, jawnie skonfigurowany w `t3notch.remoteHost`)
     let remoteHostAlias: String?
     var isRemoteStudioConnected: Bool = false
+    var connectedRemoteEnvironmentLabels: [String] = []
 
     /// Optymistyczny stan po kliknięciu Settle / Un-settle (reakcja w 0 ms przed zapisem do WAL)
     var optimisticallySettledIds: Set<String> = []
@@ -79,7 +80,8 @@ final class NotchStore {
                     activeDetail: item.activeDetail,
                     backgroundTaskCount: item.backgroundTaskCount,
                     isSettled: false,
-                    sourceHostLabel: item.sourceHostLabel
+                    sourceHostLabel: item.sourceHostLabel,
+                    hasActiveGoal: item.hasActiveGoal
                 ))
             }
         }
@@ -108,7 +110,8 @@ final class NotchStore {
                     activeDetail: nil,
                     backgroundTaskCount: 0,
                     isSettled: true,
-                    sourceHostLabel: item.sourceHostLabel
+                    sourceHostLabel: item.sourceHostLabel,
+                    hasActiveGoal: item.hasActiveGoal
                 ), at: 0)
             }
         }
@@ -116,12 +119,15 @@ final class NotchStore {
     }
 
     var unsettledDoneThreads: [T3ThreadSummary] {
-        displayedActiveThreads.filter { $0.badge == .done }
+        displayedActiveThreads.filter { $0.badge == .done && canSettle($0) }
     }
 
     private let collector = SnapshotCollector()
+    private let desktopCacheReader = T3DesktopCacheReader()
     private let organizeClient = T3OrganizeClient()
     private var localSnapshot = DashboardSnapshot()
+    private var desktopRemoteSnapshots: [RemoteEnvironmentSnapshot] = []
+    private var seededRemoteEnvIds: Set<String> = []
     private var remoteSnapshot: DashboardSnapshot? = nil
     private var remoteStream: RemoteStudioStream?
     private var remoteClearTask: Task<Void, Never>?
@@ -148,13 +154,14 @@ final class NotchStore {
         let home = fm.homeDirectoryForCurrentUser
         let candidateQueueDirs = [
             home.appendingPathComponent(".local/state/resolve-kolejka/czekaja"),
-            home.appendingPathComponent(".local/state/eksport-dostawa"),
             home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
         ]
         let ensureDirs = candidateQueueDirs.filter { fm.fileExists(atPath: $0.deletingLastPathComponent().path) }
+        let desktopReader = self.desktopCacheReader
         let watchedURLs = [
             home.appendingPathComponent(".t3/userdata"),
             home.appendingPathComponent(".t3/userdata/statev2.sqlite-wal"),
+            desktopReader.levelDBDir,
             home.appendingPathComponent(".resolve-lock"),
             home.appendingPathComponent(".local/state/resolve-kolejka"),
             home.appendingPathComponent(".local/state/resolve-kolejka/czekaja"),
@@ -162,7 +169,13 @@ final class NotchStore {
             home.appendingPathComponent(".local/state/gpu-kolejka"),
             home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
         ]
-        watcher = DirectoryWatcher(urls: watchedURLs, ensureDirectories: ensureDirs) { [weak self] in
+        watcher = DirectoryWatcher(
+            urls: watchedURLs,
+            ensureDirectories: ensureDirs,
+            dynamicURLProvider: {
+                desktopReader.activeWALFileURL().map { [$0] } ?? []
+            }
+        ) { [weak self] in
             self?.refreshNow(forceUploads: false)
         }
 
@@ -209,16 +222,17 @@ final class NotchStore {
 
     private func handleRemoteSnapshot(_ remoteSnap: DashboardSnapshot) {
         remoteClearTask?.cancel()
-        let wasFirstRemote = (remoteSnapshot == nil)
+        let isFirstForEnv = !seededRemoteEnvIds.contains(remoteSnap.environmentId)
         remoteSnapshot = remoteSnap
         isRemoteStudioConnected = true
         // Pierwszy odbiór ze Studio po starcie nie wyzwala fałszywego alertu dla starych ukończonych wątków
-        if wasFirstRemote {
+        if isFirstForEnv && !remoteSnap.environmentId.isEmpty {
+            seededRemoteEnvIds.insert(remoteSnap.environmentId)
             for t in remoteSnap.activeThreads + remoteSnap.recentCompletedThreads {
                 previousBadges?[t.id] = t.badge
             }
         }
-        applyCombinedSnapshot(checkTime: Date(), allowAlerts: !wasFirstRemote)
+        applyCombinedSnapshot(checkTime: Date(), allowAlerts: !isFirstForEnv)
     }
 
     private func startAdaptiveLoop() {
@@ -314,10 +328,11 @@ final class NotchStore {
         }
     }
 
-    // MARK: - Settle / Un-settle (1:1 z T3 Code, lokalnie oraz zdalnie na Studio)
+    // MARK: - Settle / Un-settle (1:1 z T3 Code, lokalnie oraz zdalnie przez SSH gdy połączony)
 
-    private func isRemoteThread(_ thread: T3ThreadSummary) -> Bool {
+    private func isSSHRemoteThread(_ thread: T3ThreadSummary) -> Bool {
         guard remoteHostAlias != nil,
+              isRemoteStudioConnected,
               let remoteEnv = remoteSnapshot?.environmentId,
               !remoteEnv.isEmpty else {
             return false
@@ -325,10 +340,18 @@ final class NotchStore {
         return thread.environmentId == remoteEnv && thread.environmentId != localSnapshot.environmentId
     }
 
+    func canSettle(_ thread: T3ThreadSummary) -> Bool {
+        if thread.environmentId == localSnapshot.environmentId || localSnapshot.environmentId.isEmpty {
+            return true
+        }
+        return isSSHRemoteThread(thread)
+    }
+
     func settleThread(_ thread: T3ThreadSummary) {
+        guard canSettle(thread) else { return }
         let tid = thread.id
         let isRunningNow = thread.badge.isActivelyRunning
-        let remote = isRemoteThread(thread)
+        let remote = isSSHRemoteThread(thread)
         let host = remoteHostAlias
 
         performAnimatedStateChange(expanding: true) {
@@ -364,8 +387,9 @@ final class NotchStore {
     }
 
     func unsettleThread(_ thread: T3ThreadSummary) {
+        guard canSettle(thread) else { return }
         let tid = thread.id
-        let remote = isRemoteThread(thread)
+        let remote = isSSHRemoteThread(thread)
         let host = remoteHostAlias
 
         performAnimatedStateChange(expanding: true) {
@@ -394,8 +418,8 @@ final class NotchStore {
     func settleAllDoneThreads() {
         let targets = unsettledDoneThreads
         guard !targets.isEmpty else { return }
-        let localIds = targets.filter { !isRemoteThread($0) }.map(\.id)
-        let remoteIds = targets.filter { isRemoteThread($0) }.map(\.id)
+        let localIds = targets.filter { !isSSHRemoteThread($0) }.map(\.id)
+        let remoteIds = targets.filter { isSSHRemoteThread($0) }.map(\.id)
         let allIds = targets.map(\.id)
         let host = remoteHostAlias
 
@@ -575,10 +599,12 @@ final class NotchStore {
         let shouldScanUploads = forceUploads || checkTime.timeIntervalSince(lastUploadsCheck) >= 6.0
         let prevUploads = cachedUploads
         let collector = self.collector
+        let desktopReader = self.desktopCacheReader
 
         Task {
-            let nextLocal = await Self.collectOffMain(
+            let (nextLocal, nextDesktopRemotes) = await Self.collectOffMain(
                 collector: collector,
+                desktopCacheReader: desktopReader,
                 now: checkTime,
                 includeUploads: shouldScanUploads,
                 previousUploads: prevUploads
@@ -589,7 +615,17 @@ final class NotchStore {
             }
 
             self.localSnapshot = nextLocal
-            self.applyCombinedSnapshot(checkTime: checkTime, allowAlerts: true)
+            self.desktopRemoteSnapshots = nextDesktopRemotes
+            var seededNewEnv = false
+            for remote in nextDesktopRemotes where !remote.environmentId.isEmpty {
+                if self.seededRemoteEnvIds.insert(remote.environmentId).inserted {
+                    seededNewEnv = true
+                    for t in remote.snapshot.activeThreads + remote.snapshot.recentCompletedThreads {
+                        self.previousBadges?[t.id] = t.badge
+                    }
+                }
+            }
+            self.applyCombinedSnapshot(checkTime: checkTime, allowAlerts: !seededNewEnv)
 
             self.isRefreshing = false
             if self.hasPendingRefresh {
@@ -600,11 +636,25 @@ final class NotchStore {
     }
 
     private func applyCombinedSnapshot(checkTime: Date, allowAlerts: Bool) {
-        let nextSnapshot = DashboardSnapshot.merged(
-            local: localSnapshot,
-            remote: remoteSnapshot,
-            remoteLabel: remoteHostAlias.map { RemoteStudioConfig.remoteDisplayLabel(hostAlias: $0) } ?? "Remote"
-        )
+        var remotes: [RemoteEnvironmentSnapshot] = []
+        if let sshSnap = remoteSnapshot, !sshSnap.environmentId.isEmpty {
+            let label = remoteHostAlias.map { RemoteStudioConfig.remoteDisplayLabel(hostAlias: $0) } ?? "Remote"
+            remotes.append(RemoteEnvironmentSnapshot(environmentId: sshSnap.environmentId, label: label, snapshot: sshSnap))
+        }
+        remotes.append(contentsOf: desktopRemoteSnapshots)
+
+        let nextSnapshot = DashboardSnapshot.merged(local: localSnapshot, remotes: remotes)
+
+        var seenLabels = Set<String>()
+        var labels: [String] = []
+        for r in remotes where r.environmentId != localSnapshot.environmentId {
+            if seenLabels.insert(r.environmentId).inserted {
+                labels.append(r.label)
+            }
+        }
+        if self.connectedRemoteEnvironmentLabels != labels {
+            self.connectedRemoteEnvironmentLabels = labels
+        }
 
         let activeIdsInDB = Set(nextSnapshot.activeThreads.map(\.id))
         let settledIdsInDB = Set(nextSnapshot.recentCompletedThreads.map(\.id))
@@ -633,10 +683,13 @@ final class NotchStore {
     @concurrent
     private static func collectOffMain(
         collector: SnapshotCollector,
+        desktopCacheReader: T3DesktopCacheReader,
         now: Date,
         includeUploads: Bool,
         previousUploads: [UploadActivity]
-    ) async -> DashboardSnapshot {
-        collector.collect(now: now, includeUploads: includeUploads, previousUploads: previousUploads)
+    ) async -> (DashboardSnapshot, [RemoteEnvironmentSnapshot]) {
+        let local = collector.collect(now: now, includeUploads: includeUploads, previousUploads: previousUploads)
+        let desktopRemotes = desktopCacheReader.readRemoteEnvironments(excluding: local.environmentId, now: now)
+        return (local, desktopRemotes)
     }
 }
