@@ -847,7 +847,7 @@ public struct NotchDisplayGeometry: Sendable, Equatable {
     }
 
     public var compactLeftWingWidth: Double {
-        42
+        26
     }
 
     public static func resolve(

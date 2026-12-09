@@ -178,11 +178,13 @@ struct BottomDrawerRimShape: Shape {
 struct HardwareLeftWingNotchShape: Shape {
     var topCornerRadius: CGFloat
     var bottomCornerRadius: CGFloat
+    var rightInset: CGFloat = 0
 
     func path(in rect: CGRect) -> Path {
         let tr = min(topCornerRadius, rect.width * 0.15, rect.height * 0.45)
         let br = max(0, min(bottomCornerRadius, rect.height - tr, rect.width * 0.35))
         let leftBodyX = rect.minX + tr
+        let rightX = max(leftBodyX + br, rect.maxX - rightInset)
 
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
@@ -195,8 +197,8 @@ struct HardwareLeftWingNotchShape: Shape {
             to: CGPoint(x: leftBodyX + br, y: rect.maxY),
             control: CGPoint(x: leftBodyX, y: rect.maxY)
         )
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rightX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rightX, y: rect.minY))
         p.closeSubpath()
         return p
     }
@@ -212,7 +214,7 @@ struct HardwareLeftWingRimShape: Shape {
         let tr = min(topCornerRadius, rect.width * 0.15, rect.height * 0.45)
         let br = max(0, min(bottomCornerRadius, rect.height - tr, visibleWingWidth * 0.7))
         let leftBodyX = rect.minX + tr
-        let wingEndX = min(rect.maxX, leftBodyX + visibleWingWidth)
+        let wingEndX = min(rect.maxX, leftBodyX + visibleWingWidth + 4)
 
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
