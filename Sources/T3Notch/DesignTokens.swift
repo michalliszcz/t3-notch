@@ -40,6 +40,56 @@ enum NotchTokens {
             successEmerald
         }
     }
+
+    /// Exact dark-mode Tailwind `-400` palette used by T3 Code's `ProjectMonogramIcon`.
+    static func monogramColor(for name: String) -> Color {
+        switch name.lowercased() {
+        case "gray": Color(red: 0.612, green: 0.639, blue: 0.686)    // #9CA3AF
+        case "red": Color(red: 0.973, green: 0.443, blue: 0.443)     // #F87171
+        case "orange": Color(red: 0.984, green: 0.573, blue: 0.235)  // #FB923C
+        case "amber": Color(red: 0.984, green: 0.749, blue: 0.141)   // #FBBF24
+        case "yellow": Color(red: 0.980, green: 0.800, blue: 0.082)  // #FACC15
+        case "lime": Color(red: 0.639, green: 0.902, blue: 0.208)    // #A3E635
+        case "green": Color(red: 0.290, green: 0.871, blue: 0.502)   // #4ADE80
+        case "emerald": Color(red: 0.204, green: 0.827, blue: 0.600) // #34D399
+        case "teal": Color(red: 0.176, green: 0.831, blue: 0.749)    // #2DD4BF
+        case "cyan": Color(red: 0.133, green: 0.827, blue: 0.933)    // #22D3EE
+        case "sky": Color(red: 0.220, green: 0.741, blue: 0.973)     // #38BDF8
+        case "blue": Color(red: 0.376, green: 0.647, blue: 0.980)    // #60A5FA
+        case "indigo": Color(red: 0.506, green: 0.549, blue: 0.973)  // #818CF8
+        case "violet": Color(red: 0.655, green: 0.545, blue: 0.980)  // #A78BFA
+        case "purple": Color(red: 0.753, green: 0.518, blue: 0.988)  // #C084FC
+        case "fuchsia": Color(red: 0.910, green: 0.475, blue: 0.976) // #E879F9
+        case "pink": Color(red: 0.957, green: 0.447, blue: 0.714)    // #F472B6
+        case "rose": Color(red: 0.984, green: 0.443, blue: 0.522)    // #FB7185
+        default: infoBlue
+        }
+    }
+}
+
+/// 1:1 replica of T3 Code's rounded-square project monogram (`rounded-[25%]`, 14% tint fill, bold mono text).
+struct ProjectMonogramBadge: View {
+    let monogram: ProjectMonogram
+    var size: CGFloat = 15
+
+    var body: some View {
+        let tint = NotchTokens.monogramColor(for: monogram.color)
+        let cornerRadius = size * 0.25
+        let isSingle = monogram.text.count <= 1
+
+        Text(monogram.text)
+            .font(.system(size: size * 0.53, weight: .bold, design: .monospaced))
+            .tracking(isSingle ? 0 : -0.35)
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(tint.opacity(0.14))
+            )
+            .accessibilityHidden(true)
+    }
 }
 
 /// Dokładny odpowiednik ikon statusu z sidebara T3 Code, animowany sprzętowo przez CAShapeLayer w WindowServer (0.0% CPU w procesie aplikacji).

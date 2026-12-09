@@ -46,7 +46,10 @@ public final class T3DatabaseReader: Sendable {
                 return (envId, [], [], 0)
             }
 
-            let projects = Self.loadProjects(db: db)
+            let loadedProjects = Self.loadProjects(db: db)
+            let projects = loadedProjects.titles
+            let projectMonograms = loadedProjects.monograms
+            let fallbackEnvMonogram = loadedProjects.fallbackEnvironmentMonogram
             let pendingRequests = Self.loadOpenRuntimeRequests(db: db)
 
             let sql = """
@@ -172,6 +175,7 @@ public final class T3DatabaseReader: Sendable {
 
                 let modelLabel = Self.humanizeModel(modelSlug)
                 let projectTitle = projects[projectId] ?? "Projekt"
+                let projectMonogram = projectMonograms[projectId] ?? fallbackEnvMonogram
                 let runStartedAt = Self.parseISODate(runStartedIso)
 
                 var detail: String? = nil
@@ -202,7 +206,8 @@ public final class T3DatabaseReader: Sendable {
                     activeDetail: detail,
                     backgroundTaskCount: awaitedBgTasks.count,
                     isSettled: isSettled,
-                    hasActiveGoal: hasActiveGoal
+                    hasActiveGoal: hasActiveGoal,
+                    projectMonogram: projectMonogram
                 )
 
                 // 1:1 jak T3 Code: nierozliczone wątki (oraz wątki nadal pracujące) siedzą w Active; do Settled trafiają ukończone po Settle.
@@ -386,18 +391,46 @@ public final class T3DatabaseReader: Sendable {
         return slug
     }
 
-    private static func loadProjects(db: OpaquePointer) -> [String: String] {
-        var result: [String: String] = [:]
-        let sql = "SELECT project_id, title FROM projection_projects WHERE deleted_at IS NULL;"
+    private struct LoadedProjects {
+        let titles: [String: String]
+        let monograms: [String: ProjectMonogram]
+        let fallbackEnvironmentMonogram: ProjectMonogram?
+    }
+
+    private static func loadProjects(db: OpaquePointer) -> LoadedProjects {
+        var titles: [String: String] = [:]
+        var monograms: [String: ProjectMonogram] = [:]
+
+        let sqlWithIcon = "SELECT project_id, title, project_icon_json FROM projection_projects WHERE deleted_at IS NULL;"
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return result }
-        defer { sqlite3_finalize(stmt) }
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let id = columnString(stmt, 0), let title = columnString(stmt, 1) {
-                result[id] = title
+        if sqlite3_prepare_v2(db, sqlWithIcon, -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let id = columnString(stmt, 0), let title = columnString(stmt, 1) {
+                    titles[id] = title
+                    if let icon = ProjectMonogram.parse(fromJSONString: columnString(stmt, 2)) {
+                        monograms[id] = icon
+                    }
+                }
+            }
+        } else {
+            // Backwards compatibility for older schemas without `project_icon_json`
+            let sqlLegacy = "SELECT project_id, title FROM projection_projects WHERE deleted_at IS NULL;"
+            var legacyStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sqlLegacy, -1, &legacyStmt, nil) == SQLITE_OK, let legacyStmt {
+                defer { sqlite3_finalize(legacyStmt) }
+                while sqlite3_step(legacyStmt) == SQLITE_ROW {
+                    if let id = columnString(legacyStmt, 0), let title = columnString(legacyStmt, 1) {
+                        titles[id] = title
+                    }
+                }
             }
         }
-        return result
+
+        // If this environment has a single monogrammed umbrella project (e.g. "MacBook" or "Studio"),
+        // inherit it for sibling repo projects in the same environment that don't have their own monogram.
+        let fallback: ProjectMonogram? = monograms.count == 1 ? monograms.values.first : nil
+        return LoadedProjects(titles: titles, monograms: monograms, fallbackEnvironmentMonogram: fallback)
     }
 
     private static func loadOpenRuntimeRequests(db: OpaquePointer) -> [String: String] {

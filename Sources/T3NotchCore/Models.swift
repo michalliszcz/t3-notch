@@ -53,6 +53,49 @@ public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable 
     }
 }
 
+public struct ProjectMonogram: Sendable, Equatable, Codable {
+    public let text: String
+    public let color: String
+
+    public init(text: String, color: String) {
+        self.text = text
+        self.color = color
+    }
+
+    /// Parses T3 Code's `projectIcon` JSON object (`{"kind":"monogram","text":"MB","color":"sky"}` or legacy `monogramText`).
+    public static func parse(from dict: [String: Any]?) -> ProjectMonogram? {
+        guard let dict, let kind = dict["kind"] as? String else { return nil }
+        let color = ((dict["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap {
+            $0.isEmpty ? nil : $0
+        } ?? "blue"
+
+        if kind == "monogram" {
+            guard let text = (dict["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else {
+                return nil
+            }
+            return ProjectMonogram(text: text, color: color)
+        }
+        if kind == "lucide" {
+            let legacy = ((dict["monogramText"] as? String) ?? (dict["monogram"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let legacy, !legacy.isEmpty {
+                return ProjectMonogram(text: legacy, color: color)
+            }
+        }
+        return nil
+    }
+
+    public static func parse(fromJSONString raw: String?) -> ProjectMonogram? {
+        guard let raw, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return parse(from: dict)
+    }
+}
+
 public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let environmentId: String
@@ -69,6 +112,7 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
     public let webLinkURL: URL?
     public let sourceHostLabel: String?
     public let hasActiveGoal: Bool
+    public let projectMonogram: ProjectMonogram?
 
     public var badgeLabel: String {
         if badge == .working && hasActiveGoal {
@@ -92,7 +136,8 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
         deepLinkURL: URL? = nil,
         webLinkURL: URL? = nil,
         sourceHostLabel: String? = nil,
-        hasActiveGoal: Bool = false
+        hasActiveGoal: Bool = false,
+        projectMonogram: ProjectMonogram? = nil
     ) {
         self.id = id
         self.environmentId = environmentId
@@ -109,12 +154,13 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
         self.webLinkURL = webLinkURL ?? T3DeepLink.webURL(environmentId: environmentId, threadId: id)
         self.sourceHostLabel = sourceHostLabel
         self.hasActiveGoal = hasActiveGoal
+        self.projectMonogram = projectMonogram
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, environmentId, title, projectTitle, modelLabel, badge
         case startedAt, updatedAt, activeDetail, backgroundTaskCount, isSettled
-        case deepLinkURL, webLinkURL, sourceHostLabel, hasActiveGoal
+        case deepLinkURL, webLinkURL, sourceHostLabel, hasActiveGoal, projectMonogram
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +182,7 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
         self.webLinkURL = try c.decodeIfPresent(URL.self, forKey: .webLinkURL) ?? T3DeepLink.webURL(environmentId: environmentId, threadId: id)
         self.sourceHostLabel = try c.decodeIfPresent(String.self, forKey: .sourceHostLabel)
         self.hasActiveGoal = try c.decodeIfPresent(Bool.self, forKey: .hasActiveGoal) ?? false
+        self.projectMonogram = try c.decodeIfPresent(ProjectMonogram.self, forKey: .projectMonogram)
     }
 
     public func withSourceHostLabel(_ label: String?) -> T3ThreadSummary {
@@ -154,7 +201,8 @@ public struct T3ThreadSummary: Sendable, Equatable, Identifiable, Codable {
             deepLinkURL: deepLinkURL,
             webLinkURL: webLinkURL,
             sourceHostLabel: label,
-            hasActiveGoal: hasActiveGoal
+            hasActiveGoal: hasActiveGoal,
+            projectMonogram: projectMonogram
         )
     }
 }

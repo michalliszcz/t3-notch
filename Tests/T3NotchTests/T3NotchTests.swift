@@ -737,6 +737,84 @@ struct T3NotchCoreTests {
         #expect(reader.hasConfiguredLocalQueues)
     }
 
+    @Test func projectMonogramsReadFromSQLiteAndIndexedDBWithEnvironmentFallback() throws {
+        // 1. Direct & legacy parser
+        #expect(ProjectMonogram.parse(fromJSONString: #"{"kind":"monogram","text":"MB","color":"sky"}"#) == ProjectMonogram(text: "MB", color: "sky"))
+        #expect(ProjectMonogram.parse(fromJSONString: #"{"kind":"lucide","name":"folder","monogramText":"ST","color":"pink"}"#) == ProjectMonogram(text: "ST", color: "pink"))
+        #expect(ProjectMonogram.parse(fromJSONString: #"{"kind":"lucide","name":"folder","color":"gray"}"#) == nil)
+
+        // 2. SQLite reader with project_icon_json + umbrella inheritance for sibling project
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3db-mono-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        try "env-book".write(to: tmp.appendingPathComponent("environment-id"), atomically: true, encoding: .utf8)
+        let dbPath = tmp.appendingPathComponent("statev2.sqlite").path
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+
+        let schema = """
+        CREATE TABLE projection_projects (project_id TEXT, title TEXT, deleted_at TEXT, project_icon_json TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT,
+            deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT, thread_id TEXT, ordinal INTEGER, status TEXT,
+            requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads (
+            provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runtime_requests (
+            thread_id TEXT, kind TEXT, status TEXT, resolved_at TEXT, created_at TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+            run_id TEXT, ordinal INTEGER, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+        );
+        INSERT INTO projection_projects VALUES
+            ('p-mb', 'MacBook', NULL, '{"kind":"monogram","text":"MB","color":"sky"}'),
+            ('p-dev', 'Developer', NULL, NULL);
+        INSERT INTO orchestration_v2_projection_threads VALUES
+            ('t1', 'p-mb', 'Main task', '2026-12-09T18:30:00Z', NULL, NULL, NULL, '{"modelSelection":{"model":"gemini-4-neon"},"lineage":{"parentThreadId":null}}'),
+            ('t2', 'p-dev', 'Repo task', '2026-12-09T18:29:00Z', NULL, NULL, NULL, '{"modelSelection":{"model":"claude-opus-5-5"},"lineage":{"parentThreadId":null}}');
+        INSERT INTO orchestration_v2_projection_runs VALUES
+            ('r1', 't1', 1, 'running', '2026-12-09T18:20:00Z', NULL, '{"startedAt":"2026-12-09T18:20:00Z"}'),
+            ('r2', 't2', 1, 'running', '2026-12-09T18:21:00Z', NULL, '{"startedAt":"2026-12-09T18:21:00Z"}');
+        """
+        #expect(sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK)
+
+        let reader = T3DatabaseReader(userDataDir: tmp)
+        let res = reader.readThreads(now: T3DatabaseReader.parseISODate("2026-12-09T18:35:00Z")!)
+        #expect(res.active.count == 2)
+        #expect(res.active[0].projectMonogram == ProjectMonogram(text: "MB", color: "sky"))
+        #expect(res.active[1].projectMonogram == ProjectMonogram(text: "MB", color: "sky"))
+
+        // 3. IndexedDB shell parser reads explicit projectIcon and falls back to matching environment label project
+        let shellJSON = """
+        {"schemaVersion":3,"environmentId":"env-studio","snapshot":{"schemaVersion":2,"projects":[
+            {"id":"p-st","title":"Studio","projectIcon":{"kind":"monogram","text":"ST","color":"pink"}},
+            {"id":"p-api","title":"acme-api","projectIcon":null},
+            {"id":"p-custom","title":"acme-web","projectIcon":{"kind":"monogram","text":"AW","color":"emerald"}}
+        ],"threads":[
+            {"id":"s1","projectId":"p-st","title":"Umbrella","status":"running","activityRunStatus":"running","updatedAt":"2026-12-09T18:34:00Z","lineage":{"parentThreadId":null}},
+            {"id":"s2","projectId":"p-api","title":"Sibling repo","status":"running","activityRunStatus":"running","updatedAt":"2026-12-09T18:33:00Z","lineage":{"parentThreadId":null}},
+            {"id":"s3","projectId":"p-custom","title":"Custom repo","status":"running","activityRunStatus":"running","updatedAt":"2026-12-09T18:32:00Z","lineage":{"parentThreadId":null}}
+        ]}}
+        """
+        let parsed = try #require(T3DesktopCacheReader.parseShellSnapshot(
+            from: Data(shellJSON.utf8),
+            expectedEnvironmentId: "env-studio",
+            environmentLabel: "Studio",
+            now: T3DatabaseReader.parseISODate("2026-12-09T18:35:00Z")!
+        ))
+        #expect(parsed.snapshot.activeThreads.count == 3)
+        #expect(parsed.snapshot.activeThreads[0].projectMonogram == ProjectMonogram(text: "ST", color: "pink"))
+        #expect(parsed.snapshot.activeThreads[1].projectMonogram == ProjectMonogram(text: "ST", color: "pink"))
+        #expect(parsed.snapshot.activeThreads[2].projectMonogram == ProjectMonogram(text: "AW", color: "emerald"))
+    }
+
     // MARK: - LevelDB / Chromium IDB Test Fixtures
 
     private func appendTestVarint(_ value: UInt64, to data: inout Data) {

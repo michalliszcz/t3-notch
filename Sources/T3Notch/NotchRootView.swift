@@ -172,13 +172,13 @@ struct NotchDockBarView: View {
     private func hardwareNotchExpandedHeaderBar(animateIcons: Bool) -> some View {
         let sideWidth = max(110, (expandedWidth - hardwareNotchWidth) * 0.5)
         return HStack(spacing: 0) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 if let alert = store.activeEventAlert {
                     Button {
                         store.dismissFromOutsideClick()
                         T3Navigator.openThread(alert.thread)
                     } label: {
-                        HStack(spacing: 7) {
+                        HStack(spacing: 8) {
                             T3StatusBadgeIcon(kind: alert.kind.badgeKind, size: 13.5, allowAnimation: animateIcons)
                             Text(alert.kind.shortHeadlinePL)
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -553,7 +553,7 @@ struct NotchDrawerCardView: View {
 
                 if Self.hasLocalQueues || store.snapshot.hasResourceQueuesToDisplay {
                     studioResourcesSection(animateIcons: animateIcons)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 10)
 
                     DividerLine()
@@ -600,6 +600,7 @@ struct NotchDrawerCardView: View {
             Circle()
                 .fill(resolveIndicatorColor(resolve))
                 .frame(width: 7, height: 7)
+                .frame(width: 13.5, alignment: .center)
                 .offset(y: -1)
 
             Text("Resolve")
@@ -707,6 +708,7 @@ struct NotchDrawerCardView: View {
             Circle()
                 .fill(gpu.isBusy ? NotchTokens.gpuCyan : NotchTokens.successEmerald.opacity(0.85))
                 .frame(width: 7, height: 7)
+                .frame(width: 13.5, alignment: .center)
                 .offset(y: -1)
 
             Text("GPU")
@@ -799,7 +801,7 @@ struct NotchDrawerCardView: View {
                         .buttonStyle(ImmediatePressButtonStyle())
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
                 .padding(.top, 2)
                 .padding(.bottom, 3)
 
@@ -819,12 +821,12 @@ struct NotchDrawerCardView: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    T3StatusBadgeIcon(kind: .done, size: 13, allowAnimation: false)
+                    T3StatusBadgeIcon(kind: .done, size: 13.5, allowAnimation: false)
                     Text(L10n.pick("All threads settled - safe to step away.", pl: "Wszystkie wątki rozliczone (Settled) - możesz spokojnie odejść."))
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(NotchTokens.textSecondary)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             }
 
@@ -832,21 +834,24 @@ struct NotchDrawerCardView: View {
                 Button {
                     store.toggleSettledSection()
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 8) {
                         ChevronRightGlyphShape()
                             .stroke(NotchTokens.textMuted, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                             .frame(width: 10, height: 10)
                             .rotationEffect(.degrees(store.showSettledSection ? 90 : 0))
-                        Text("Settled")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(NotchTokens.textMuted)
-                        Text("\(settled.count)")
-                            .font(.system(size: 11, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(NotchTokens.textMuted.opacity(0.8))
+                            .frame(width: 13.5, alignment: .center)
+                        HStack(spacing: 5) {
+                            Text("Settled")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(NotchTokens.textMuted)
+                            Text("\(settled.count)")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(NotchTokens.textMuted.opacity(0.8))
+                        }
                         Spacer()
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 12)
                     .padding(.top, active.isEmpty ? 4 : 7)
                     .padding(.bottom, 3)
                     .contentShape(Rectangle())
@@ -948,18 +953,21 @@ private struct EventAlertBannerRow: View {
         let accent = NotchTokens.color(for: alert.kind.badgeKind)
         HStack(spacing: 8) {
             Button(action: onOpen) {
-                HStack(spacing: 10) {
-                    T3StatusBadgeIcon(kind: alert.kind.badgeKind, size: 15, allowAnimation: false)
+                HStack(spacing: 8) {
+                    T3StatusBadgeIcon(kind: alert.kind.badgeKind, size: 13.5, allowAnimation: false)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             Text(alert.kind.headlinePL)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(accent)
+                            if let monogram = alert.thread.projectMonogram {
+                                ProjectMonogramBadge(monogram: monogram, size: 14)
+                            }
                             if let host = alert.thread.sourceHostLabel, !host.isEmpty {
-                                Text("· \(host)")
+                                Text(alert.thread.projectMonogram == nil ? "· \(host)" : host)
                                     .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(NotchTokens.infoBlue.opacity(0.85))
+                                    .foregroundStyle(alert.thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
                                     .lineLimit(1)
                             }
                         }
@@ -1003,7 +1011,7 @@ private struct EventAlertBannerRow: View {
             }
             .buttonStyle(ImmediatePressButtonStyle())
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(accent.opacity(isRowHovered ? 0.12 : 0.06))
         .onHover { isRowHovered = $0 }
@@ -1042,12 +1050,14 @@ private struct ThreadRowItem: View {
                         }
                     }
 
-                    HStack(spacing: 6) {
-                        Spacer().frame(width: 21.5)
+                    HStack(alignment: .center, spacing: 5) {
+                        if let monogram = thread.projectMonogram {
+                            ProjectMonogramBadge(monogram: monogram, size: 15)
+                        }
                         if let host = thread.sourceHostLabel, !host.isEmpty {
                             Text(host)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(NotchTokens.infoBlue.opacity(0.85))
+                                .foregroundStyle(thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
                                 .lineLimit(1)
                             if host.caseInsensitiveCompare(thread.projectTitle) != .orderedSame {
                                 Text("·")
@@ -1082,6 +1092,7 @@ private struct ThreadRowItem: View {
                                 .lineLimit(1)
                         }
                     }
+                    .padding(.leading, 21.5)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -1125,7 +1136,7 @@ private struct ThreadRowItem: View {
                 .onHover { isActionHovered = $0 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 6)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 6)
