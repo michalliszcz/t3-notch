@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.8"
+    static let version = "0.3.9"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -472,6 +472,36 @@ enum CLIEntry {
                     badge: .done,
                     startedAt: now.addingTimeInterval(-420),
                     updatedAt: now.addingTimeInterval(-120),
+                    activeDetail: nil,
+                    backgroundTaskCount: 0,
+                    isSettled: false,
+                    sourceHostLabel: "Studio",
+                    projectMonogram: ProjectMonogram(text: "ST", color: "pink")
+                ),
+                T3ThreadSummary(
+                    id: "demo:stale-done-1",
+                    environmentId: liveSnap.environmentId,
+                    title: "#38 archive-cleanup-job",
+                    projectTitle: "Studio",
+                    modelLabel: "Opus 5.5",
+                    badge: .done,
+                    startedAt: now.addingTimeInterval(-240 * 3600),
+                    updatedAt: now.addingTimeInterval(-240 * 3600),
+                    activeDetail: nil,
+                    backgroundTaskCount: 0,
+                    isSettled: false,
+                    sourceHostLabel: "Studio",
+                    projectMonogram: ProjectMonogram(text: "ST", color: "pink")
+                ),
+                T3ThreadSummary(
+                    id: "demo:stale-done-2",
+                    environmentId: liveSnap.environmentId,
+                    title: "#39 shader-bake-pass",
+                    projectTitle: "Studio",
+                    modelLabel: "Gemini 4 Neon",
+                    badge: .done,
+                    startedAt: now.addingTimeInterval(-318 * 3600),
+                    updatedAt: now.addingTimeInterval(-318 * 3600),
                     activeDetail: nil,
                     backgroundTaskCount: 0,
                     isSettled: false,

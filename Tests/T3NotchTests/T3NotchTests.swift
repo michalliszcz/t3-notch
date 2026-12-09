@@ -947,4 +947,87 @@ struct T3NotchCoreTests {
         #expect(seen == [10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0, 300.0])
         #expect(RemoteStudioStream.nextBackoffSeconds(current: backoff, receivedAny: true) == 5.0)
     }
+
+    @Test func completedFreshnessPolicySplitsOlderDoneWithoutHidingRunningOrSettled() {
+        let now = Date(timeIntervalSince1970: 1_765_300_000)
+        let runningOld = T3ThreadSummary(
+            id: "running-old",
+            environmentId: "env-1",
+            title: "Long goal",
+            projectTitle: "Studio",
+            modelLabel: "Gemini",
+            badge: .working,
+            startedAt: now.addingTimeInterval(-36 * 3600),
+            updatedAt: now.addingTimeInterval(-36 * 3600),
+            activeDetail: nil,
+            backgroundTaskCount: 0,
+            isSettled: false,
+            hasActiveGoal: true
+        )
+        let freshDone = T3ThreadSummary(
+            id: "done-fresh",
+            environmentId: "env-1",
+            title: "Just finished",
+            projectTitle: "Laptop",
+            modelLabel: "Opus",
+            badge: .done,
+            startedAt: now.addingTimeInterval(-23 * 3600),
+            updatedAt: now.addingTimeInterval(-23 * 3600),
+            activeDetail: nil,
+            backgroundTaskCount: 0,
+            isSettled: false
+        )
+        let staleDone = T3ThreadSummary(
+            id: "done-stale",
+            environmentId: "env-2",
+            title: "Ten days ago",
+            projectTitle: "Studio",
+            modelLabel: "Opus",
+            badge: .done,
+            startedAt: now.addingTimeInterval(-240 * 3600),
+            updatedAt: now.addingTimeInterval(-240 * 3600),
+            activeDetail: nil,
+            backgroundTaskCount: 0,
+            isSettled: false
+        )
+        let recentlyUnsettled = T3ThreadSummary(
+            id: "done-unsettled-by-user",
+            environmentId: "env-1",
+            title: "Unsettled manually",
+            projectTitle: "Laptop",
+            modelLabel: "Opus",
+            badge: .done,
+            startedAt: now.addingTimeInterval(-72 * 3600),
+            updatedAt: now.addingTimeInterval(-72 * 3600),
+            activeDetail: nil,
+            backgroundTaskCount: 0,
+            isSettled: false
+        )
+        let alreadySettledOld = T3ThreadSummary(
+            id: "settled-old",
+            environmentId: "env-1",
+            title: "Already settled",
+            projectTitle: "Laptop",
+            modelLabel: "Opus",
+            badge: .done,
+            startedAt: now.addingTimeInterval(-96 * 3600),
+            updatedAt: now.addingTimeInterval(-96 * 3600),
+            activeDetail: nil,
+            backgroundTaskCount: 0,
+            isSettled: true
+        )
+
+        #expect(!CompletedFreshnessPolicy.isStaleUnsettledDone(runningOld, now: now))
+        #expect(!CompletedFreshnessPolicy.isStaleUnsettledDone(freshDone, now: now))
+        #expect(CompletedFreshnessPolicy.isStaleUnsettledDone(staleDone, now: now))
+        #expect(!CompletedFreshnessPolicy.isStaleUnsettledDone(alreadySettledOld, now: now))
+
+        let split = CompletedFreshnessPolicy.partitionActiveThreads(
+            [runningOld, freshDone, staleDone, recentlyUnsettled],
+            now: now,
+            keepInlineIds: ["done-unsettled-by-user"]
+        )
+        #expect(split.primary.map(\.id) == ["running-old", "done-fresh", "done-unsettled-by-user"])
+        #expect(split.olderDone.map(\.id) == ["done-stale"])
+    }
 }

@@ -966,3 +966,38 @@ public enum SwipeToSettlePhysics {
         return false
     }
 }
+
+/// Splits unsettled completed threads into fresh (< 24h, shown inline in Active)
+/// and older (>= 24h, folded into a collapsible "Older done" section).
+public enum CompletedFreshnessPolicy {
+    public static let recentDoneWindowSeconds: TimeInterval = 24 * 60 * 60
+
+    public static func isStaleUnsettledDone(
+        _ thread: T3ThreadSummary,
+        now: Date,
+        window: TimeInterval = recentDoneWindowSeconds
+    ) -> Bool {
+        guard thread.badge == .done, !thread.isSettled else { return false }
+        let completedAt = thread.startedAt ?? thread.updatedAt
+        return now.timeIntervalSince(completedAt) >= window
+    }
+
+    public static func partitionActiveThreads(
+        _ threads: [T3ThreadSummary],
+        now: Date,
+        window: TimeInterval = recentDoneWindowSeconds,
+        keepInlineIds: Set<String> = []
+    ) -> (primary: [T3ThreadSummary], olderDone: [T3ThreadSummary]) {
+        var primary: [T3ThreadSummary] = []
+        var olderDone: [T3ThreadSummary] = []
+        primary.reserveCapacity(threads.count)
+        for thread in threads {
+            if !keepInlineIds.contains(thread.id) && isStaleUnsettledDone(thread, now: now, window: window) {
+                olderDone.append(thread)
+            } else {
+                primary.append(thread)
+            }
+        }
+        return (primary, olderDone)
+    }
+}

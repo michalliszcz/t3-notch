@@ -23,6 +23,8 @@ final class NotchStore {
             UserDefaults.standard.set(showSettledSection, forKey: "t3notch.showSettled")
         }
     }
+    /// Starsze nierozliczone wątki Gotowe (>= 24h) startują zwinięte, żeby nie zaśmiecały bieżących zadań.
+    var showOlderDoneSection: Bool = false
     var isScreenSleeping: Bool = false {
         didSet {
             syncRemoteStreamSuspension()
@@ -121,8 +123,28 @@ final class NotchStore {
         return list
     }
 
+    var displayedPrimaryActiveThreads: [T3ThreadSummary] {
+        CompletedFreshnessPolicy.partitionActiveThreads(
+            displayedActiveThreads,
+            now: now,
+            keepInlineIds: optimisticallyUnsettledIds
+        ).primary
+    }
+
+    var displayedOlderDoneThreads: [T3ThreadSummary] {
+        CompletedFreshnessPolicy.partitionActiveThreads(
+            displayedActiveThreads,
+            now: now,
+            keepInlineIds: optimisticallyUnsettledIds
+        ).olderDone
+    }
+
     var unsettledDoneThreads: [T3ThreadSummary] {
-        displayedActiveThreads.filter { $0.badge == .done && canSettle($0) }
+        displayedPrimaryActiveThreads.filter { $0.badge == .done && canSettle($0) }
+    }
+
+    var settleableOlderDoneThreads: [T3ThreadSummary] {
+        displayedOlderDoneThreads.filter { canSettle($0) }
     }
 
     private static let hasLocalQueues = StudioQueuesReader().hasConfiguredLocalQueues
@@ -422,7 +444,14 @@ final class NotchStore {
     }
 
     func settleAllDoneThreads() {
-        let targets = unsettledDoneThreads
+        settleThreads(unsettledDoneThreads)
+    }
+
+    func settleAllOlderDoneThreads() {
+        settleThreads(settleableOlderDoneThreads)
+    }
+
+    private func settleThreads(_ targets: [T3ThreadSummary]) {
         guard !targets.isEmpty else { return }
         let localIds = targets.filter { !isSSHRemoteThread($0) }.map(\.id)
         let remoteIds = targets.filter { isSSHRemoteThread($0) }.map(\.id)
@@ -519,6 +548,12 @@ final class NotchStore {
     func toggleSettledSection() {
         performAnimatedStateChange(expanding: true) {
             showSettledSection.toggle()
+        }
+    }
+
+    func toggleOlderDoneSection() {
+        performAnimatedStateChange(expanding: true) {
+            showOlderDoneSection.toggle()
         }
     }
 

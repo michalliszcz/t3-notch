@@ -767,9 +767,11 @@ struct NotchDrawerCardView: View {
     // MARK: - T3 Code Threads Section (Active + Settled 1:1 z T3 Code)
 
     private func threadsSection(animateIcons: Bool) -> some View {
-        let active = store.displayedActiveThreads
+        let active = store.displayedPrimaryActiveThreads
+        let olderDone = store.displayedOlderDoneThreads
         let settled = store.displayedSettledThreads
         let doneUnsettledCount = store.unsettledDoneThreads.count
+        let settleableOlderCount = store.settleableOlderDoneThreads.count
 
         return VStack(alignment: .leading, spacing: 2) {
             if !active.isEmpty {
@@ -814,7 +816,7 @@ struct NotchDrawerCardView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: store.showSettledSection ? 290 : 376)
+                    .frame(maxHeight: (store.showSettledSection || store.showOlderDoneSection) ? 270 : 376)
                 } else {
                     ForEach(active) { thread in
                         activeThreadRow(thread, animateIcons: animateIcons)
@@ -823,12 +825,84 @@ struct NotchDrawerCardView: View {
             } else {
                 HStack(spacing: 8) {
                     T3StatusBadgeIcon(kind: .done, size: 13.5, allowAnimation: false)
-                    Text(L10n.pick("All threads settled - safe to step away.", pl: "Wszystkie wątki rozliczone (Settled) - możesz spokojnie odejść."))
+                    Text(
+                        olderDone.isEmpty
+                            ? L10n.pick("All threads settled - safe to step away.", pl: "Wszystkie wątki rozliczone (Settled) - możesz spokojnie odejść.")
+                            : L10n.pick("No recent active threads - older done are folded below.", pl: "Brak bieżących wątków - starsze gotowe są zwinięte poniżej.")
+                    )
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(NotchTokens.textSecondary)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
+            }
+
+            if !olderDone.isEmpty {
+                HStack(spacing: 6) {
+                    Button {
+                        store.toggleOlderDoneSection()
+                    } label: {
+                        HStack(spacing: 8) {
+                            ChevronRightGlyphShape()
+                                .stroke(NotchTokens.textMuted, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                .frame(width: 10, height: 10)
+                                .rotationEffect(.degrees(store.showOlderDoneSection ? 90 : 0))
+                                .frame(width: 13.5, alignment: .center)
+                            HStack(spacing: 5) {
+                                Text(L10n.pick("Older done", pl: "Starsze gotowe"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(NotchTokens.textMuted)
+                                Text("\(olderDone.count)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.8))
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if settleableOlderCount >= 1 {
+                        Button {
+                            store.settleAllOlderDoneThreads()
+                        } label: {
+                            HStack(spacing: 4) {
+                                SettleCheckGlyphShape()
+                                    .stroke(NotchTokens.textSecondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    .frame(width: 10, height: 10)
+                                Text(settleableOlderCount == 1 ? "Settle" : "Settle (\(settleableOlderCount))")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(NotchTokens.textSecondary)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(NotchTokens.elevatedRow, in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(ImmediatePressButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, active.isEmpty ? 4 : 7)
+                .padding(.bottom, 3)
+
+                if store.showOlderDoneSection {
+                    if olderDone.count > 5 {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(olderDone) { thread in
+                                    activeThreadRow(thread, animateIcons: false)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 220)
+                    } else {
+                        ForEach(olderDone) { thread in
+                            activeThreadRow(thread, animateIcons: false)
+                        }
+                    }
+                }
             }
 
             if !settled.isEmpty {
@@ -853,7 +927,7 @@ struct NotchDrawerCardView: View {
                         Spacer()
                     }
                     .padding(.horizontal, 12)
-                    .padding(.top, active.isEmpty ? 4 : 7)
+                    .padding(.top, (active.isEmpty && olderDone.isEmpty) ? 4 : 7)
                     .padding(.bottom, 3)
                     .contentShape(Rectangle())
                 }
