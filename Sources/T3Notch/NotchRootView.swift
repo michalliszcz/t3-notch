@@ -569,6 +569,7 @@ struct NotchDrawerCardView: View {
     private func eventAlertBanner(_ alert: NotchEventAlert) -> some View {
         EventAlertBannerRow(
             alert: alert,
+            canSettle: store.canSettle(alert.thread),
             onOpen: {
                 store.dismissFromOutsideClick()
                 T3Navigator.openThread(alert.thread)
@@ -802,27 +803,19 @@ struct NotchDrawerCardView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 3)
 
-                ForEach(active.prefix(7)) { thread in
-                    let willSettleAtEnd = (thread.isSettled && !store.optimisticallyUnsettledIds.contains(thread.id))
-                        || store.queuedSettleAtTurnEndIds.contains(thread.id)
-                    ThreadRowItem(
-                        thread: thread,
-                        now: store.now,
-                        animateIcons: animateIcons,
-                        isSettledRow: false,
-                        isQueuedForEndSettle: willSettleAtEnd,
-                        onOpenThread: {
-                            store.dismissFromOutsideClick()
-                            T3Navigator.openThread(thread)
-                        },
-                        onToggleSettle: {
-                            if willSettleAtEnd {
-                                store.unsettleThread(thread)
-                            } else {
-                                store.settleThread(thread)
+                if active.count > 7 {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(active.prefix(16)) { thread in
+                                activeThreadRow(thread, animateIcons: animateIcons)
                             }
                         }
-                    )
+                    }
+                    .frame(maxHeight: store.showSettledSection ? 290 : 376)
+                } else {
+                    ForEach(active) { thread in
+                        activeThreadRow(thread, animateIcons: animateIcons)
+                    }
                 }
             } else {
                 HStack(spacing: 8) {
@@ -868,6 +861,7 @@ struct NotchDrawerCardView: View {
                             animateIcons: false,
                             isSettledRow: true,
                             isQueuedForEndSettle: false,
+                            canSettle: store.canSettle(thread),
                             onOpenThread: {
                                 store.dismissFromOutsideClick()
                                 T3Navigator.openThread(thread)
@@ -880,6 +874,30 @@ struct NotchDrawerCardView: View {
                 }
             }
         }
+    }
+
+    private func activeThreadRow(_ thread: T3ThreadSummary, animateIcons: Bool) -> some View {
+        let willSettleAtEnd = (thread.isSettled && !store.optimisticallyUnsettledIds.contains(thread.id))
+            || store.queuedSettleAtTurnEndIds.contains(thread.id)
+        return ThreadRowItem(
+            thread: thread,
+            now: store.now,
+            animateIcons: animateIcons,
+            isSettledRow: false,
+            isQueuedForEndSettle: willSettleAtEnd,
+            canSettle: store.canSettle(thread),
+            onOpenThread: {
+                store.dismissFromOutsideClick()
+                T3Navigator.openThread(thread)
+            },
+            onToggleSettle: {
+                if willSettleAtEnd {
+                    store.unsettleThread(thread)
+                } else {
+                    store.settleThread(thread)
+                }
+            }
+        )
     }
 }
 
@@ -920,6 +938,7 @@ private struct DividerLine: View {
 
 private struct EventAlertBannerRow: View {
     let alert: NotchEventAlert
+    let canSettle: Bool
     let onOpen: () -> Void
     let onSettle: () -> Void
 
@@ -933,9 +952,17 @@ private struct EventAlertBannerRow: View {
                     T3StatusBadgeIcon(kind: alert.kind.badgeKind, size: 15, allowAnimation: false)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(alert.kind.headlinePL)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(accent)
+                        HStack(spacing: 5) {
+                            Text(alert.kind.headlinePL)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(accent)
+                            if let host = alert.thread.sourceHostLabel, !host.isEmpty {
+                                Text("· \(host)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(NotchTokens.infoBlue.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                        }
                         Text(alert.thread.title)
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(NotchTokens.textPrimary)
@@ -949,7 +976,7 @@ private struct EventAlertBannerRow: View {
             }
             .buttonStyle(ImmediatePressButtonStyle())
 
-            if alert.kind == .threadCompleted && !alert.thread.isSettled {
+            if canSettle && alert.kind == .threadCompleted && !alert.thread.isSettled {
                 Button(action: onSettle) {
                     HStack(spacing: 4) {
                         SettleCheckGlyphShape()
@@ -989,6 +1016,7 @@ private struct ThreadRowItem: View {
     let animateIcons: Bool
     let isSettledRow: Bool
     let isQueuedForEndSettle: Bool
+    let canSettle: Bool
     let onOpenThread: () -> Void
     let onToggleSettle: () -> Void
 
@@ -1009,25 +1037,32 @@ private struct ThreadRowItem: View {
 
                         Spacer(minLength: 4)
 
-                        if !isRowHovered {
+                        if !isRowHovered || !canToggleSettle {
                             trailingStatusAndTime
                         }
                     }
 
                     HStack(spacing: 6) {
                         Spacer().frame(width: 21.5)
-                        if let host = thread.sourceHostLabel, !host.isEmpty, host != thread.projectTitle {
+                        if let host = thread.sourceHostLabel, !host.isEmpty {
                             Text(host)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(NotchTokens.infoBlue.opacity(0.85))
                                 .lineLimit(1)
-                            Text("·")
-                                .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+                            if host.caseInsensitiveCompare(thread.projectTitle) != .orderedSame {
+                                Text("·")
+                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+                                Text(thread.projectTitle)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(NotchTokens.textMuted)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            Text(thread.projectTitle)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(NotchTokens.textMuted)
+                                .lineLimit(1)
                         }
-                        Text(thread.projectTitle)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(NotchTokens.textMuted)
-                            .lineLimit(1)
 
                         if !thread.modelLabel.isEmpty {
                             Text("·")
@@ -1111,7 +1146,7 @@ private struct ThreadRowItem: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(NotchTokens.successEmerald)
             } else if !isSettledRow {
-                Text(thread.badge.labelPL)
+                Text(thread.badgeLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(NotchTokens.color(for: thread.badge))
             }
@@ -1125,7 +1160,8 @@ private struct ThreadRowItem: View {
     }
 
     private var canToggleSettle: Bool {
-        isSettledRow || isQueuedForEndSettle || (thread.badge != .approval && thread.badge != .preparing)
+        guard canSettle else { return false }
+        return isSettledRow || isQueuedForEndSettle || (thread.badge != .approval && thread.badge != .preparing)
     }
 
     private var settleHelpText: String {

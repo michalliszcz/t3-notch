@@ -8,10 +8,10 @@ A tiny native macOS notch for [T3 Code](https://github.com/pingdotgg/t3code). Se
 
 ## What it does
 
-- **Live thread status** from your local T3 Code: working, waiting, needs approval, needs input, failed, done.
-- **One click to jump** into the thread in T3 Code (`t3code://threads/...`).
+- **Live thread status** from your local T3 Code and all connected remote environments (Studio, laptops, remote servers via LAN, Tailscale, or T3 Connect): working, goal, waiting, needs approval, needs input, failed, done.
+- **One click to jump** into any local or remote thread in T3 Code (`t3code://threads/...`).
 - **Settle / Un-settle** threads right from the notch (uses T3 Code's own API through `t3 auth session issue`).
-- **Event banners** when a thread completes or asks for input.
+- **Event banners** when a thread completes or asks for input on any environment.
 - Works on MacBooks with a hardware notch (small status dot next to it) and on external displays (a pill at the top).
 - **Idle cost close to zero**: event-driven `kqueue` watcher on the T3 SQLite file, no polling loop. Reading a snapshot takes about 1 ms.
 - English and Polish UI, picked from your system language (`T3NOTCH_LANG=en|pl` to force).
@@ -45,9 +45,9 @@ To start it at login: System Settings > General > Login Items > + T3 Notch.
 T3 Notch is a local, read-mostly viewer. Installing it gives nobody access to your Mac or to anyone else's.
 
 - **No server, no listener, no telemetry.** The app opens no network ports and sends nothing anywhere.
-- **Reads** your local T3 Code state (`~/.t3/userdata/state*.sqlite`) in read-only mode.
+- **Reads** your local T3 Code state (`~/.t3/userdata/state*.sqlite`) in read-only mode, plus T3 Code Desktop's local IndexedDB shell cache (`~/Library/Application Support/t3code-v2/IndexedDB/`) when T3 Code is running so threads from connected remote environments appear automatically without extra connections or credentials.
 - **Writes** only when you click Settle / Un-settle: it asks your own `t3` CLI for a short-lived local session (scopes `orchestration:read` + `orchestration:operate`, 12 h TTL) and talks to the T3 Code server running on your machine.
-- **Remote mode is off by default.** If you want the notch on your laptop to mirror another Mac you own, enable it explicitly with an SSH alias from your own `~/.ssh/config`:
+- **SSH remote mode is optional and off by default.** Multi-environment thread visibility works automatically via T3 Code Desktop. If you also want remote `Settle` or Resolve/GPU queue status from another Mac you own, enable an SSH alias from your own `~/.ssh/config`:
 
   ```bash
   defaults write dev.t3notch.app t3notch.remoteHost my-studio

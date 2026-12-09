@@ -50,13 +50,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
-        if let remoteHost = store.remoteHostAlias {
-            let statusLine = NSMenuItem(title: L10n.pick("Remote \(remoteHost.capitalized): connecting...", pl: "Zdalne \(remoteHost.capitalized): łączenie..."), action: nil, keyEquivalent: "")
-            statusLine.isEnabled = false
-            statusLine.tag = 901
-            menu.addItem(statusLine)
-            menu.addItem(.separator())
-        }
+        let envStatusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        envStatusLine.isEnabled = false
+        envStatusLine.tag = 901
+        envStatusLine.isHidden = true
+        menu.addItem(envStatusLine)
+
+        let envSeparator = NSMenuItem.separator()
+        envSeparator.tag = 904
+        envSeparator.isHidden = true
+        menu.addItem(envSeparator)
 
         let togglePin = NSMenuItem(title: L10n.pick("Pin open panel", pl: "Przypnij otwarty panel"), action: #selector(togglePinned), keyEquivalent: "p")
         togglePin.target = self
@@ -132,10 +135,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
-        if let remoteItem = menu.item(withTag: 901), let remoteHost = store.remoteHostAlias {
-            remoteItem.title = store.isRemoteStudioConnected
-                ? L10n.pick("\(remoteHost.capitalized): live", pl: "\(remoteHost.capitalized): połączono na żywo")
-                : "\(remoteHost.capitalized): offline (ponawiam)"
+        if let remoteItem = menu.item(withTag: 901), let sep = menu.item(withTag: 904) {
+            let labels = store.connectedRemoteEnvironmentLabels
+            if !labels.isEmpty {
+                let joined = labels.joined(separator: ", ")
+                let suffix = store.isRemoteStudioConnected ? " (SSH)" : ""
+                remoteItem.title = L10n.pick("Remote: \(joined)\(suffix)", pl: "Zdalne: \(joined)\(suffix)")
+                remoteItem.isHidden = false
+                sep.isHidden = false
+            } else if let remoteHost = store.remoteHostAlias {
+                remoteItem.title = L10n.pick("\(remoteHost.capitalized): offline (retrying)", pl: "\(remoteHost.capitalized): offline (ponawiam)")
+                remoteItem.isHidden = false
+                sep.isHidden = false
+            } else {
+                remoteItem.isHidden = true
+                sep.isHidden = true
+            }
         }
         menu.item(withTag: 902)?.state = store.isPinned ? .on : .off
         menu.item(withTag: 903)?.state = store.isNotchHidden ? .on : .off
@@ -143,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.4"
+    static let version = "0.3.5"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -194,13 +209,24 @@ enum CLIEntry {
         }
         if args.contains("--dump-state") {
             let localSnap = SnapshotCollector().collect()
-            let remoteSnap: DashboardSnapshot? = RemoteStudioConfig.detectRemoteHostAlias().flatMap {
+            let sshHost = RemoteStudioConfig.detectRemoteHostAlias()
+            let sshRemoteSnap: DashboardSnapshot? = sshHost.flatMap {
                 RemoteStudioClient.fetchOneShotSnapshot(host: $0)
             }
-            let snap = DashboardSnapshot.merged(local: localSnap, remote: remoteSnap, remoteLabel: RemoteStudioConfig.detectRemoteHostAlias().map { RemoteStudioConfig.remoteDisplayLabel(hostAlias: $0) } ?? "Remote")
+            let desktopRemotes = T3DesktopCacheReader().readRemoteEnvironments(excluding: localSnap.environmentId)
+            var allRemotes: [RemoteEnvironmentSnapshot] = []
+            if let sshRemoteSnap, !sshRemoteSnap.environmentId.isEmpty {
+                let label = sshHost.map { RemoteStudioConfig.remoteDisplayLabel(hostAlias: $0) } ?? "Remote"
+                allRemotes.append(RemoteEnvironmentSnapshot(environmentId: sshRemoteSnap.environmentId, label: label, snapshot: sshRemoteSnap))
+            }
+            allRemotes.append(contentsOf: desktopRemotes)
+
+            let snap = DashboardSnapshot.merged(local: localSnap, remotes: allRemotes)
             var dict: [String: Any] = [
                 "environmentId": snap.environmentId,
-                "remoteConnected": remoteSnap != nil,
+                "remoteConnected": sshRemoteSnap != nil || !desktopRemotes.isEmpty,
+                "sshRemoteConnected": sshRemoteSnap != nil,
+                "desktopRemoteEnvironments": desktopRemotes.map { ["environmentId": $0.environmentId, "label": $0.label, "activeCount": $0.snapshot.activeThreads.count] },
                 "isCompletelyIdle": snap.isCompletelyIdle,
                 "completedTodayCount": snap.completedTodayCount,
                 "totalQueuedItemsCount": snap.totalQueuedItemsCount,
@@ -213,6 +239,8 @@ enum CLIEntry {
                         "project": t.projectTitle,
                         "model": t.modelLabel,
                         "badge": t.badge.rawValue,
+                        "badgeLabel": t.badgeLabel,
+                        "hasActiveGoal": t.hasActiveGoal,
                         "detail": t.activeDetail ?? "",
                         "deepLink": t.deepLinkURL?.absoluteString ?? "",
                     ]
@@ -346,8 +374,24 @@ enum CLIEntry {
         let upAvg = uploadSamplesMs.reduce(0, +) / Double(uploadSamplesMs.count)
         let upP95 = uploadSamplesMs[Int(Double(uploadSamplesMs.count) * 0.95)]
 
+        let localEnvId = collector.t3Reader.readEnvironmentId()
+        let desktopReader = T3DesktopCacheReader()
+        let tCold0 = CFAbsoluteTimeGetCurrent()
+        let coldRemotes = desktopReader.readRemoteEnvironments(excluding: localEnvId, now: now)
+        let coldMs = (CFAbsoluteTimeGetCurrent() - tCold0) * 1000.0
+        var desktopSamplesMs: [Double] = []
+        for _ in 0..<50 {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            _ = desktopReader.readRemoteEnvironments(excluding: localEnvId, now: now)
+            desktopSamplesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+        }
+        desktopSamplesMs.sort()
+        let dP50 = desktopSamplesMs[desktopSamplesMs.count / 2]
+        let dP95 = desktopSamplesMs[Int(Double(desktopSamplesMs.count) * 0.95)]
+
         print(String(format: "SQLite+Queues (%d iter): min=%.3f ms p50=%.3f ms avg=%.3f ms p95=%.3f ms max=%.3f ms", iterations, sqliteSamplesMs.first ?? 0, p50, avg, p95, maxMs))
         print(String(format: "Zero-fork Upload Scan (50 iter): min=%.3f ms avg=%.3f ms p95=%.3f ms", uploadSamplesMs.first ?? 0, upAvg, upP95))
+        print(String(format: "Desktop Multi-Env Cache (%d remote envs): cold=%.3f ms warm_p50=%.3f ms warm_p95=%.3f ms", coldRemotes.count, coldMs, dP50, dP95))
     }
 
     @MainActor
