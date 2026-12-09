@@ -389,6 +389,7 @@ struct T3NotchCoreTests {
         #expect(mbp14.hasHardwareNotch)
         #expect(mbp14.closedHeight == 38)
         #expect(mbp14.hardwareNotchWidth == 220)
+        #expect(mbp14.compactLeftWingWidth == 26)
         #expect(mbp14.expandedWidth == 500)
         #expect(mbp14.canvasWidth == 564)
     }

@@ -15,8 +15,9 @@ struct InteractiveBoundsPreferenceKey: PreferenceKey {
 
 enum NotchLayoutMetrics {
     static let topEarRadius: CGFloat = 10
+    static let hardwareWingTopEarRadius: CGFloat = 6
     static let closedBottomRadius: CGFloat = 13
-    static let hardwareWingBottomRadius: CGFloat = 12
+    static let hardwareWingBottomRadius: CGFloat = 10
     static let expandedBottomRadius: CGFloat = 18
 }
 
@@ -54,7 +55,8 @@ struct NotchDockBarView: View {
 
     /// Minimalistyczne lewe ucho przy fizycznym notchu MacBooka Pro: samo kółeczko statusu po lewej + strefa hovera na fizycznym notchu.
     private func hardwareNotchCompactLeftWing(animateIcons: Bool) -> some View {
-        let ear = NotchLayoutMetrics.topEarRadius
+        let ear = NotchLayoutMetrics.hardwareWingTopEarRadius
+        let rightInset = min(14, hardwareNotchWidth * 0.08)
         let totalWidth = ear + wingWidth + hardwareNotchWidth
         let xOffset = -((ear + wingWidth) * 0.5)
 
@@ -66,19 +68,20 @@ struct NotchDockBarView: View {
                     .frame(width: ear, height: closedHeight)
 
                 ZStack {
-                    compactLeadingBadge(animateIcons: animateIcons, size: 15.5)
+                    compactLeadingBadge(animateIcons: animateIcons, size: 14.5)
 
                     if let dotColor = compactActivityDotColor {
                         Circle()
                             .fill(dotColor)
-                            .frame(width: 5.5, height: 5.5)
+                            .frame(width: 5.0, height: 5.0)
                             .overlay(
                                 Circle()
-                                    .stroke(NotchTokens.surfaceTop, lineWidth: 1.3)
+                                    .stroke(NotchTokens.surfaceTop, lineWidth: 1.2)
                             )
-                            .offset(x: 6.5, y: 6.0)
+                            .offset(x: 5.5, y: 5.2)
                     }
                 }
+                .offset(x: 0.75)
                 .frame(width: wingWidth, height: closedHeight)
 
                 Color.clear
@@ -91,7 +94,8 @@ struct NotchDockBarView: View {
         .background(
             HardwareLeftWingNotchShape(
                 topCornerRadius: ear,
-                bottomCornerRadius: NotchLayoutMetrics.hardwareWingBottomRadius
+                bottomCornerRadius: NotchLayoutMetrics.hardwareWingBottomRadius,
+                rightInset: rightInset
             )
             .fill(NotchTokens.surfaceTop)
         )
@@ -106,7 +110,8 @@ struct NotchDockBarView: View {
         .clipShape(
             HardwareLeftWingNotchShape(
                 topCornerRadius: ear,
-                bottomCornerRadius: NotchLayoutMetrics.hardwareWingBottomRadius
+                bottomCornerRadius: NotchLayoutMetrics.hardwareWingBottomRadius,
+                rightInset: rightInset
             )
         )
         .background(
