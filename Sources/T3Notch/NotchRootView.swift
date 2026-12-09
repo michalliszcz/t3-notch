@@ -36,7 +36,7 @@ struct NotchDockBarView: View {
 
     var body: some View {
         let expanded = store.isExpanded
-        let animateIcons = allowAnimations && !store.isScreenSleeping && !store.isNotchHidden
+        let animateIcons = allowAnimations && !store.isScreenSleeping && !store.isNotchHidden && !store.isFullscreenHidden
 
         ZStack(alignment: .top) {
             Color.clear
@@ -489,7 +489,7 @@ struct NotchDrawerCardView: View {
 
     var body: some View {
         let expanded = store.isExpanded
-        let animateIcons = allowAnimations && !store.isScreenSleeping && !store.isNotchHidden
+        let animateIcons = allowAnimations && !store.isScreenSleeping && !store.isNotchHidden && !store.isFullscreenHidden
 
         ZStack(alignment: .top) {
             Color.clear

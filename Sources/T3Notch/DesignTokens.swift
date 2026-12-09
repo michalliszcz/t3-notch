@@ -228,6 +228,8 @@ final class SpinningDashedHostView: NSView {
             anim.duration = 2.8
             anim.repeatCount = .infinity
             anim.isRemovedOnCompletion = false
+            // Cap WindowServer compositor wakes on 120Hz ProMotion displays (12fps is smooth for a 15px 2.8s spinner).
+            anim.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 15, preferred: 12)
             shapeLayer.add(anim, forKey: key)
         } else {
             shapeLayer.removeAnimation(forKey: key)

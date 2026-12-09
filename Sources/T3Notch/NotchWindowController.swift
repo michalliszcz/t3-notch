@@ -78,8 +78,9 @@ final class NotchWindowController {
     private var wasPointerInside = false
     private var isCardFloatingAbove = false
     private var isFullscreenActive = false
-    // ponytail: odpytywanie co 1,5 s łapie też fullscreen bez zmiany Space (np. Cinema Viewer w Resolve); koszt jednego CGWindowList.
+    // Fallback poll for borderless fullscreen without Space change; Space/app notifications fire in 0 ms.
     private var fullscreenTimer: Timer?
+    private var cardOrderOutTask: Task<Void, Never>?
     private var primaryScreenHeight: CGFloat = 1692
     private var currentGeometry: NotchDisplayGeometry
     private let gateBox = PointerGateBox()
@@ -173,16 +174,19 @@ final class NotchWindowController {
             }
         }
 
-        fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshFullscreenState()
             }
         }
+        timer.tolerance = 1.0
+        fullscreenTimer = timer
     }
 
     // MARK: - Fullscreen (film w Safari/YouTube, podgląd Resolve): Notch znika, najechanie dalej go pokazuje
 
     private func refreshFullscreenState() {
+        guard !store.isScreenSleeping, !store.isNotchHidden else { return }
         let active = Self.isPrimaryDisplayFullscreen()
         guard active != isFullscreenActive else { return }
         isFullscreenActive = active
@@ -190,11 +194,15 @@ final class NotchWindowController {
     }
 
     private func applyFullscreenHiding() {
-        let alpha: CGFloat = NotchFullscreenPolicy.hidesNotch(
+        let hidden = NotchFullscreenPolicy.hidesNotch(
             isFullscreen: isFullscreenActive,
             isPointerOverNotch: wasPointerInside,
             isEventExpanded: store.isEventExpanded
-        ) ? 0 : 1
+        )
+        if store.isFullscreenHidden != hidden {
+            store.isFullscreenHidden = hidden
+        }
+        let alpha: CGFloat = hidden ? 0 : 1
         if dockPanel.alphaValue != alpha { dockPanel.alphaValue = alpha }
         if cardPanel.alphaValue != alpha { cardPanel.alphaValue = alpha }
     }
@@ -256,11 +264,29 @@ final class NotchWindowController {
     /// - gdy widok jest wyłącznie przypięty w tle (bez kursora na Notchu) -> warstwa `.normal` zawsze POD aktywnym oknem.
     func placeCardBelowActiveWindow() {
         guard !store.isNotchHidden else {
+            cardOrderOutTask?.cancel()
+            cardOrderOutTask = nil
             cardPanel.orderOut(nil)
             return
         }
 
-        let shouldFloat = store.isExpanded && NotchCardElevation.shouldFloatAboveWindows(
+        guard store.isExpanded else {
+            isCardFloatingAbove = false
+            cardPanel.isFloatingPanel = false
+            guard cardPanel.isVisible else { return }
+            cardOrderOutTask?.cancel()
+            cardOrderOutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 340_000_000)
+                guard !Task.isCancelled, let self, !self.store.isExpanded else { return }
+                self.cardPanel.orderOut(nil)
+            }
+            return
+        }
+
+        cardOrderOutTask?.cancel()
+        cardOrderOutTask = nil
+
+        let shouldFloat = NotchCardElevation.shouldFloatAboveWindows(
             isHovered: store.isHovered,
             isClickExpanded: store.isClickExpanded,
             isEventExpanded: store.isEventExpanded,

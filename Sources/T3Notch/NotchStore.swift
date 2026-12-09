@@ -35,6 +35,7 @@ final class NotchStore {
             onVisibilityChanged?()
         }
     }
+    var isFullscreenHidden: Bool = false
     var now: Date = Date()
 
     /// Zdalny host Studio (opcjonalny, jawnie skonfigurowany w `t3notch.remoteHost`)
@@ -123,6 +124,8 @@ final class NotchStore {
     var unsettledDoneThreads: [T3ThreadSummary] {
         displayedActiveThreads.filter { $0.badge == .done && canSettle($0) }
     }
+
+    private static let hasLocalQueues = StudioQueuesReader().hasConfiguredLocalQueues
 
     private let collector = SnapshotCollector()
     private let desktopCacheReader = T3DesktopCacheReader()
@@ -249,7 +252,8 @@ final class NotchStore {
                 let checkDate = Date()
                 let hasSubMin = self.isExpanded && self.snapshot.hasSubMinuteTimers(at: checkDate)
                 let idle = self.snapshot.isCompletelyIdle
-                let sleepNs: UInt64 = hasSubMin ? 1_000_000_000 : (idle ? 8_000_000_000 : 3_000_000_000)
+                // DirectoryWatcher handles instant WAL updates; keep fallback safety polling gentle for battery.
+                let sleepNs: UInt64 = hasSubMin ? 1_000_000_000 : (idle ? 30_000_000_000 : 12_000_000_000)
                 try? await Task.sleep(nanoseconds: sleepNs)
                 guard !Task.isCancelled, !self.isScreenSleeping, !self.isNotchHidden else { continue }
 
@@ -598,7 +602,7 @@ final class NotchStore {
         hasPendingRefresh = false
 
         let checkTime = Date()
-        let shouldScanUploads = forceUploads || checkTime.timeIntervalSince(lastUploadsCheck) >= 6.0
+        let shouldScanUploads = Self.hasLocalQueues && (forceUploads || checkTime.timeIntervalSince(lastUploadsCheck) >= 6.0)
         let prevUploads = cachedUploads
         let collector = self.collector
         let desktopReader = self.desktopCacheReader
