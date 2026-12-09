@@ -4,12 +4,12 @@ import SwiftUI
 import T3NotchCore
 
 enum NotchTokens {
-    static let surfaceTop = Color(red: 0.0, green: 0.0, blue: 0.0)
-    static let surfaceBottom = Color(red: 0.038, green: 0.038, blue: 0.045)
+    static let surfaceTop = Color(.displayP3, red: 0.0, green: 0.0, blue: 0.0, opacity: 1.0)
+    static let surfaceBottom = Color(.displayP3, red: 0.010, green: 0.010, blue: 0.013, opacity: 1.0)
     static let elevatedRow = Color.white.opacity(0.045)
     static let rowHover = Color.white.opacity(0.075)
     static let rowPressed = Color.white.opacity(0.11)
-    static let hairline = Color.white.opacity(0.11)
+    static let hairline = Color.white.opacity(0.08)
     static let divider = Color.white.opacity(0.075)
 
     static let textPrimary = Color(red: 0.98, green: 0.98, blue: 0.985)

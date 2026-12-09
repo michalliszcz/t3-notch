@@ -857,8 +857,11 @@ public struct NotchDisplayGeometry: Sendable, Equatable {
         auxRightMinX: Double?
     ) -> NotchDisplayGeometry {
         if safeAreaTop > 0, let leftMax = auxLeftMaxX, let rightMin = auxRightMinX, rightMin > leftMax {
+            let alignedHeight = menuBarHeight > safeAreaTop
+                ? min(menuBarHeight, safeAreaTop + 0.5)
+                : safeAreaTop
             return NotchDisplayGeometry(
-                closedHeight: max(30, safeAreaTop),
+                closedHeight: max(30, alignedHeight),
                 hardwareNotchWidth: rightMin - leftMax
             )
         }

@@ -203,31 +203,3 @@ struct HardwareLeftWingNotchShape: Shape {
         return p
     }
 }
-
-/// Subtelny obrys 1px lewego skrzydełka przy fizycznym notchu (wyłącznie na widocznej lewej krawędzi i dole skrzydełka).
-struct HardwareLeftWingRimShape: Shape {
-    var topCornerRadius: CGFloat
-    var bottomCornerRadius: CGFloat
-    var visibleWingWidth: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let tr = min(topCornerRadius, rect.width * 0.15, rect.height * 0.45)
-        let br = max(0, min(bottomCornerRadius, rect.height - tr, visibleWingWidth * 0.7))
-        let leftBodyX = rect.minX + tr
-        let wingEndX = min(rect.maxX, leftBodyX + visibleWingWidth + 4)
-
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addQuadCurve(
-            to: CGPoint(x: leftBodyX, y: rect.minY + tr),
-            control: CGPoint(x: leftBodyX, y: rect.minY)
-        )
-        p.addLine(to: CGPoint(x: leftBodyX, y: rect.maxY - br))
-        p.addQuadCurve(
-            to: CGPoint(x: leftBodyX + br, y: rect.maxY),
-            control: CGPoint(x: leftBodyX, y: rect.maxY)
-        )
-        p.addLine(to: CGPoint(x: wingEndX, y: rect.maxY))
-        return p
-    }
-}
