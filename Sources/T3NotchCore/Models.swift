@@ -911,3 +911,58 @@ public enum NotchCardElevation {
         return !isPinned
     }
 }
+
+/// Pure gesture physics for left-swipe-to-settle on completed threads.
+public enum SwipeToSettlePhysics {
+    public static let commitThreshold: CGFloat = 76
+    public static let maxUnresistedTravel: CGFloat = 116
+    public static let minFlickDistance: CGFloat = 24
+    public static let flickProjectedThreshold: CGFloat = 96
+    public static let minFlickVelocity: Double = -180
+
+    public static func isEligible(badge: ThreadBadgeKind, isSettledRow: Bool, canSettle: Bool) -> Bool {
+        badge == .done && !isSettledRow && canSettle
+    }
+
+    /// Applies progressive boundary resistance past 0 (right edge) and past `-maxUnresistedTravel` (left overshoot).
+    public static func rubberBand(_ rawOffset: CGFloat) -> CGFloat {
+        if rawOffset > 0 {
+            let dim: CGFloat = 32
+            let c: CGFloat = 0.25
+            return (rawOffset * dim * c) / (dim + c * rawOffset)
+        }
+        if rawOffset < -maxUnresistedTravel {
+            let overshoot = -rawOffset - maxUnresistedTravel
+            let dim: CGFloat = 140
+            let c: CGFloat = 0.45
+            return -maxUnresistedTravel - (overshoot * dim * c) / (dim + c * overshoot)
+        }
+        return rawOffset
+    }
+
+    /// 0...1 reveal progress toward the commit detent.
+    public static func progress(offset: CGFloat) -> CGFloat {
+        min(1, max(0, -offset / commitThreshold))
+    }
+
+    public static func isArmed(offset: CGFloat) -> Bool {
+        offset <= -commitThreshold
+    }
+
+    /// Apple's exponential momentum projection from *Designing Fluid Interfaces* (WWDC 2018).
+    public static func project(velocityPxPerSec: Double, decelerationRate: Double = 0.99) -> Double {
+        (velocityPxPerSec / 1000.0) * decelerationRate / (1.0 - decelerationRate)
+    }
+
+    public static func shouldCommit(offset: CGFloat, velocityPxPerSec: Double, cancelled: Bool) -> Bool {
+        guard !cancelled else { return false }
+        if isArmed(offset: offset) {
+            return true
+        }
+        if offset <= -minFlickDistance && velocityPxPerSec <= minFlickVelocity {
+            let projected = Double(offset) + project(velocityPxPerSec: velocityPxPerSec)
+            return projected <= -Double(flickProjectedThreshold)
+        }
+        return false
+    }
+}

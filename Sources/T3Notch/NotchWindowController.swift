@@ -534,6 +534,10 @@ final class NotchWindowController {
             return
         }
 
+        if TrackpadSwipeRouter.shared.isGestureActive {
+            return
+        }
+
         let (hitDock, hitCard) = hitTestNotch(at: NSEvent.mouseLocation)
         if dockPanel.ignoresMouseEvents == hitDock {
             dockPanel.ignoresMouseEvents = !hitDock

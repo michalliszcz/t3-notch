@@ -485,6 +485,7 @@ struct NotchDrawerCardView: View {
     @Bindable var store: NotchStore
     let geometry: NotchDisplayGeometry
     var allowAnimations: Bool = true
+    var previewSwipeOffsets: [String: CGFloat] = [:]
     let onInteractiveRectsChange: ([CGRect]) -> Void
 
     var body: some View {
@@ -891,6 +892,7 @@ struct NotchDrawerCardView: View {
             isSettledRow: false,
             isQueuedForEndSettle: willSettleAtEnd,
             canSettle: store.canSettle(thread),
+            previewSwipeOffset: previewSwipeOffsets[thread.id] ?? 0,
             onOpenThread: {
                 store.dismissFromOutsideClick()
                 T3Navigator.openThread(thread)
@@ -911,6 +913,7 @@ struct NotchRootView: View {
     @Bindable var store: NotchStore
     let geometry: NotchDisplayGeometry
     var allowAnimations: Bool = true
+    var previewSwipeOffsets: [String: CGFloat] = [:]
     let onInteractiveRectsChange: ([CGRect]) -> Void
 
     var body: some View {
@@ -925,6 +928,7 @@ struct NotchRootView: View {
                 store: store,
                 geometry: geometry,
                 allowAnimations: allowAnimations,
+                previewSwipeOffsets: previewSwipeOffsets,
                 onInteractiveRectsChange: { _ in }
             )
         }
@@ -949,71 +953,87 @@ private struct EventAlertBannerRow: View {
 
     @State private var isRowHovered = false
 
+    private var canSwipeToSettle: Bool {
+        canSettle && alert.kind == .threadCompleted && !alert.thread.isSettled
+    }
+
     var body: some View {
         let accent = NotchTokens.color(for: alert.kind.badgeKind)
-        HStack(spacing: 8) {
-            Button(action: onOpen) {
-                HStack(spacing: 8) {
-                    T3StatusBadgeIcon(kind: alert.kind.badgeKind, size: 13.5, allowAnimation: false)
+        SwipeToSettleContainer(
+            isEnabled: canSwipeToSettle,
+            cornerRadius: 0,
+            surfaceColor: NotchTokens.surfaceTop,
+            onSettle: onSettle
+        ) { isSwiping in
+            HStack(spacing: 8) {
+                Button {
+                    guard !isSwiping else { return }
+                    onOpen()
+                } label: {
+                    HStack(spacing: 8) {
+                        T3StatusBadgeIcon(kind: alert.kind.badgeKind, size: 13.5, allowAnimation: false)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(alert.kind.headlinePL)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(accent)
-                            if let monogram = alert.thread.projectMonogram {
-                                ProjectMonogramBadge(monogram: monogram, size: 14)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(alert.kind.headlinePL)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(accent)
+                                if let monogram = alert.thread.projectMonogram {
+                                    ProjectMonogramBadge(monogram: monogram, size: 14)
+                                }
+                                if let host = alert.thread.sourceHostLabel, !host.isEmpty {
+                                    Text(alert.thread.projectMonogram == nil ? "· \(host)" : host)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(alert.thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
+                                        .lineLimit(1)
+                                }
                             }
-                            if let host = alert.thread.sourceHostLabel, !host.isEmpty {
-                                Text(alert.thread.projectMonogram == nil ? "· \(host)" : host)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(alert.thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
-                                    .lineLimit(1)
-                            }
+                            Text(alert.thread.title)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(NotchTokens.textPrimary)
+                                .lineLimit(1)
                         }
-                        Text(alert.thread.title)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(NotchTokens.textPrimary)
-                            .lineLimit(1)
-                    }
 
-                    Spacer(minLength: 6)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(ImmediatePressButtonStyle())
-
-            if canSettle && alert.kind == .threadCompleted && !alert.thread.isSettled {
-                Button(action: onSettle) {
-                    HStack(spacing: 4) {
-                        SettleCheckGlyphShape()
-                            .stroke(NotchTokens.textPrimary, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-                            .frame(width: 11, height: 11)
-                        Text("Settle")
-                            .font(.system(size: 11, weight: .medium))
+                        Spacer(minLength: 6)
                     }
-                    .foregroundStyle(NotchTokens.textPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(NotchTokens.elevatedRow, in: RoundedRectangle(cornerRadius: 5))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(ImmediatePressButtonStyle())
-            }
 
-            Button(action: onOpen) {
-                Text(alert.kind == .threadCompleted ? L10n.pick("Open", pl: "Otwórz") : L10n.pick("Reply", pl: "Odpowiedz"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(accent.opacity(isRowHovered ? 0.22 : 0.14), in: RoundedRectangle(cornerRadius: 5))
+                if canSwipeToSettle && !isSwiping {
+                    Button(action: onSettle) {
+                        HStack(spacing: 4) {
+                            SettleCheckGlyphShape()
+                                .stroke(NotchTokens.textPrimary, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                                .frame(width: 11, height: 11)
+                            Text("Settle")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(NotchTokens.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(NotchTokens.elevatedRow, in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(ImmediatePressButtonStyle())
+                }
+
+                if !isSwiping {
+                    Button(action: onOpen) {
+                        Text(alert.kind == .threadCompleted ? L10n.pick("Open", pl: "Otwórz") : L10n.pick("Reply", pl: "Odpowiedz"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(accent.opacity(isRowHovered ? 0.22 : 0.14), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(ImmediatePressButtonStyle())
+                }
             }
-            .buttonStyle(ImmediatePressButtonStyle())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(accent.opacity(isRowHovered && !isSwiping ? 0.12 : 0.06))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(accent.opacity(isRowHovered ? 0.12 : 0.06))
         .onHover { isRowHovered = $0 }
     }
 }
@@ -1025,123 +1045,139 @@ private struct ThreadRowItem: View {
     let isSettledRow: Bool
     let isQueuedForEndSettle: Bool
     let canSettle: Bool
+    var previewSwipeOffset: CGFloat = 0
     let onOpenThread: () -> Void
     let onToggleSettle: () -> Void
 
     @State private var isRowHovered = false
     @State private var isActionHovered = false
 
+    private var canSwipeToSettle: Bool {
+        SwipeToSettlePhysics.isEligible(badge: thread.badge, isSettledRow: isSettledRow, canSettle: canSettle)
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            Button(action: onOpenThread) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .center, spacing: 8) {
-                        T3StatusBadgeIcon(kind: thread.badge, size: 13.5, allowAnimation: animateIcons)
+        SwipeToSettleContainer(
+            isEnabled: canSwipeToSettle,
+            cornerRadius: 6,
+            surfaceColor: NotchTokens.surfaceTop,
+            previewOffset: previewSwipeOffset,
+            onSettle: onToggleSettle
+        ) { isSwiping in
+            HStack(spacing: 4) {
+                Button {
+                    guard !isSwiping else { return }
+                    onOpenThread()
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .center, spacing: 8) {
+                            T3StatusBadgeIcon(kind: thread.badge, size: 13.5, allowAnimation: animateIcons)
 
-                        Text(thread.title)
-                            .font(.system(size: 12.5, weight: isSettledRow ? .regular : .medium))
-                            .foregroundStyle(isSettledRow ? NotchTokens.textSecondary : NotchTokens.textPrimary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 4)
-
-                        if !isRowHovered || !canToggleSettle {
-                            trailingStatusAndTime
-                        }
-                    }
-
-                    HStack(alignment: .center, spacing: 5) {
-                        if let monogram = thread.projectMonogram {
-                            ProjectMonogramBadge(monogram: monogram, size: 15)
-                        }
-                        if let host = thread.sourceHostLabel, !host.isEmpty {
-                            Text(host)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
+                            Text(thread.title)
+                                .font(.system(size: 12.5, weight: isSettledRow ? .regular : .medium))
+                                .foregroundStyle(isSettledRow ? NotchTokens.textSecondary : NotchTokens.textPrimary)
                                 .lineLimit(1)
-                            if host.caseInsensitiveCompare(thread.projectTitle) != .orderedSame {
-                                Text("·")
-                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+
+                            Spacer(minLength: 4)
+
+                            if !isRowHovered || !canToggleSettle || isSwiping {
+                                trailingStatusAndTime
+                            }
+                        }
+
+                        HStack(alignment: .center, spacing: 5) {
+                            if let monogram = thread.projectMonogram {
+                                ProjectMonogramBadge(monogram: monogram, size: 15)
+                            }
+                            if let host = thread.sourceHostLabel, !host.isEmpty {
+                                Text(host)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
+                                    .lineLimit(1)
+                                if host.caseInsensitiveCompare(thread.projectTitle) != .orderedSame {
+                                    Text("·")
+                                        .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+                                    Text(thread.projectTitle)
+                                        .font(.system(size: 11, weight: .regular))
+                                        .foregroundStyle(NotchTokens.textMuted)
+                                        .lineLimit(1)
+                                }
+                            } else {
                                 Text(thread.projectTitle)
                                     .font(.system(size: 11, weight: .regular))
                                     .foregroundStyle(NotchTokens.textMuted)
                                     .lineLimit(1)
                             }
-                        } else {
-                            Text(thread.projectTitle)
-                                .font(.system(size: 11, weight: .regular))
-                                .foregroundStyle(NotchTokens.textMuted)
-                                .lineLimit(1)
-                        }
 
-                        if !thread.modelLabel.isEmpty {
-                            Text("·")
-                                .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
-                            Text(thread.modelLabel)
-                                .font(.system(size: 11, weight: .regular))
-                                .foregroundStyle(NotchTokens.textMuted)
-                                .lineLimit(1)
-                        }
+                            if !thread.modelLabel.isEmpty {
+                                Text("·")
+                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+                                Text(thread.modelLabel)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(NotchTokens.textMuted)
+                                    .lineLimit(1)
+                            }
 
-                        if let detail = thread.activeDetail, !detail.isEmpty, !isSettledRow, thread.badge != .done {
-                            Text("·")
-                                .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
-                            Text(detail)
-                                .font(.system(size: 11, weight: .regular))
-                                .foregroundStyle(NotchTokens.textSecondary)
-                                .lineLimit(1)
+                            if let detail = thread.activeDetail, !detail.isEmpty, !isSettledRow, thread.badge != .done {
+                                Text("·")
+                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+                                Text(detail)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(NotchTokens.textSecondary)
+                                    .lineLimit(1)
+                            }
                         }
+                        .padding(.leading, 21.5)
                     }
-                    .padding(.leading, 21.5)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(ImmediatePressButtonStyle())
-
-            if isRowHovered && canToggleSettle {
-                Button(action: onToggleSettle) {
-                    HStack(spacing: 4) {
-                        if isSettledRow || isQueuedForEndSettle {
-                            UnsettleUndoGlyphShape()
-                                .stroke(
-                                    isActionHovered ? NotchTokens.textPrimary : NotchTokens.textSecondary,
-                                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
-                                )
-                                .frame(width: 12, height: 12)
-                            Text("Un-settle")
-                                .font(.system(size: 11, weight: .medium))
-                        } else {
-                            SettleCheckGlyphShape()
-                                .stroke(
-                                    isActionHovered ? NotchTokens.textPrimary : NotchTokens.textSecondary,
-                                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
-                                )
-                                .frame(width: 12, height: 12)
-                            Text("Settle")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                    }
-                    .foregroundStyle(isActionHovered ? NotchTokens.textPrimary : NotchTokens.textSecondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(isActionHovered ? NotchTokens.rowPressed : NotchTokens.elevatedRow)
-                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ImmediatePressButtonStyle())
-                .help(settleHelpText)
-                .onHover { isActionHovered = $0 }
+
+                if isRowHovered && canToggleSettle && !isSwiping {
+                    Button(action: onToggleSettle) {
+                        HStack(spacing: 4) {
+                            if isSettledRow || isQueuedForEndSettle {
+                                UnsettleUndoGlyphShape()
+                                    .stroke(
+                                        isActionHovered ? NotchTokens.textPrimary : NotchTokens.textSecondary,
+                                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+                                    )
+                                    .frame(width: 12, height: 12)
+                                Text("Un-settle")
+                                    .font(.system(size: 11, weight: .medium))
+                            } else {
+                                SettleCheckGlyphShape()
+                                    .stroke(
+                                        isActionHovered ? NotchTokens.textPrimary : NotchTokens.textSecondary,
+                                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
+                                    )
+                                    .frame(width: 12, height: 12)
+                                Text("Settle")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(isActionHovered ? NotchTokens.textPrimary : NotchTokens.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(isActionHovered ? NotchTokens.rowPressed : NotchTokens.elevatedRow)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ImmediatePressButtonStyle())
+                    .help(settleHelpText)
+                    .onHover { isActionHovered = $0 }
+                }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isRowHovered && !isSwiping ? NotchTokens.rowHover : Color.clear)
+            )
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(isRowHovered ? NotchTokens.rowHover : Color.clear)
-        )
         .padding(.horizontal, 6)
         .onHover { hovering in
             isRowHovered = hovering

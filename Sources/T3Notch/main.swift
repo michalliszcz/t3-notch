@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.6"
+    static let version = "0.3.7"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -449,6 +449,35 @@ enum CLIEntry {
                     isSettled: false,
                     projectMonogram: ProjectMonogram(text: "MB", color: "sky")
                 ),
+                T3ThreadSummary(
+                    id: "demo:done-mid",
+                    environmentId: liveSnap.environmentId,
+                    title: "#44 api-rate-limit-fix",
+                    projectTitle: "Laptop",
+                    modelLabel: "Opus 5.5",
+                    badge: .done,
+                    startedAt: now.addingTimeInterval(-180),
+                    updatedAt: now.addingTimeInterval(-60),
+                    activeDetail: nil,
+                    backgroundTaskCount: 0,
+                    isSettled: false,
+                    projectMonogram: ProjectMonogram(text: "MB", color: "sky")
+                ),
+                T3ThreadSummary(
+                    id: "demo:done-armed",
+                    environmentId: liveSnap.environmentId,
+                    title: "#45 cache-warmup-pass",
+                    projectTitle: "Studio",
+                    modelLabel: "Gemini 4 Neon",
+                    badge: .done,
+                    startedAt: now.addingTimeInterval(-420),
+                    updatedAt: now.addingTimeInterval(-120),
+                    activeDetail: nil,
+                    backgroundTaskCount: 0,
+                    isSettled: false,
+                    sourceHostLabel: "Studio",
+                    projectMonogram: ProjectMonogram(text: "ST", color: "pink")
+                ),
             ],
             recentCompletedThreads: demoCompleted,
             completedTodayCount: 6,
@@ -494,7 +523,16 @@ enum CLIEntry {
 
         savePreview(snapshot: demoClearSnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-left-dot.png"))
         savePreview(snapshot: demoBusySnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-working-dot.png"))
-        savePreview(snapshot: demoBusySnap, geometry: mbpGeom, expanded: true, width: 564, height: 520, to: dir.appendingPathComponent("mbp-expanded.png"))
+        savePreview(snapshot: demoBusySnap, geometry: mbpGeom, expanded: true, width: 564, height: 560, to: dir.appendingPathComponent("mbp-expanded.png"))
+        savePreview(
+            snapshot: demoBusySnap,
+            geometry: mbpGeom,
+            expanded: true,
+            previewSwipeOffsets: ["demo:done-mid": -54, "demo:done-armed": -92],
+            width: 564,
+            height: 540,
+            to: dir.appendingPathComponent("mbp-swipe-settle.png")
+        )
 
         if let sampleDone = demoCompleted.first {
             let alert = NotchEventAlert(kind: .threadCompleted, thread: sampleDone, triggeredAt: now)
@@ -509,6 +547,7 @@ enum CLIEntry {
         geometry: NotchDisplayGeometry,
         expanded: Bool,
         alert: NotchEventAlert? = nil,
+        previewSwipeOffsets: [String: CGFloat] = [:],
         width: CGFloat,
         height: CGFloat,
         to url: URL
@@ -522,8 +561,9 @@ enum CLIEntry {
 
         let view = ZStack(alignment: .top) {
             Color(red: 0.14, green: 0.15, blue: 0.18)
-            NotchRootView(store: store, geometry: geometry, allowAnimations: false) { _ in }
+            NotchRootView(store: store, geometry: geometry, allowAnimations: false, previewSwipeOffsets: previewSwipeOffsets) { _ in }
         }
+        .environment(\.t3NotchIsStaticPreview, true)
         .frame(width: width, height: height)
 
         let renderer = ImageRenderer(content: view)
