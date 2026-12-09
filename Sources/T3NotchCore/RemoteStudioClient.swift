@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Network
 
 public enum RemoteStudioConfig {
     public static let remoteAppBinary = "/Applications/T3 Notch.app/Contents/MacOS/T3Notch"
@@ -166,6 +167,13 @@ public final class RemoteStudioStream: @unchecked Sendable {
     private var currentStdinPipe: Pipe?
     private var generation: UInt64 = 0
     private let workerQueue = DispatchQueue(label: "dev.t3notch.app.remote-stream", qos: .utility)
+    private let wakeSemaphore = DispatchSemaphore(value: 0)
+    private var pathMonitor: NWPathMonitor?
+
+    public static func nextBackoffSeconds(current: TimeInterval, receivedAny: Bool) -> TimeInterval {
+        if receivedAny { return 5.0 }
+        return min(300.0, max(5.0, current * 2.0))
+    }
 
     public init(
         host: String,
@@ -189,6 +197,17 @@ public final class RemoteStudioStream: @unchecked Sendable {
         let gen = generation
         lock.unlock()
 
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            if path.status == .satisfied {
+                self?.wakeSemaphore.signal()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "dev.t3notch.app.remote-path", qos: .utility))
+        lock.lock()
+        pathMonitor = monitor
+        lock.unlock()
+
         workerQueue.async { [weak self] in
             self?.runLoop(generation: gen)
         }
@@ -200,10 +219,14 @@ public final class RemoteStudioStream: @unchecked Sendable {
         generation &+= 1
         let proc = currentProcess
         let stdinPipe = currentStdinPipe
+        let monitor = pathMonitor
         currentProcess = nil
         currentStdinPipe = nil
+        pathMonitor = nil
         lock.unlock()
 
+        monitor?.cancel()
+        wakeSemaphore.signal()
         try? stdinPipe?.fileHandleForWriting.close()
         if let proc, proc.isRunning {
             proc.terminate()
@@ -228,6 +251,7 @@ public final class RemoteStudioStream: @unchecked Sendable {
         lock.unlock()
 
         if suspended {
+            wakeSemaphore.signal()
             try? stdinPipe?.fileHandleForWriting.close()
             if let proc, proc.isRunning {
                 proc.terminate()
@@ -247,21 +271,17 @@ public final class RemoteStudioStream: @unchecked Sendable {
     }
 
     private func runLoop(generation gen: UInt64) {
-        var backoffSeconds: TimeInterval = 3.0
+        var backoffSeconds: TimeInterval = 5.0
 
         while isCurrentGeneration(gen) {
             let receivedAny = runSingleSession(generation: gen)
             if !isCurrentGeneration(gen) { break }
 
             onConnectionStateChanged(false)
-            backoffSeconds = receivedAny ? 3.0 : min(30.0, backoffSeconds * 2.0)
+            backoffSeconds = Self.nextBackoffSeconds(current: backoffSeconds, receivedAny: receivedAny)
 
-            let step: TimeInterval = 0.25
-            var waited: TimeInterval = 0
-            while waited < backoffSeconds && isCurrentGeneration(gen) {
-                Thread.sleep(forTimeInterval: step)
-                waited += step
-            }
+            // Zero-wakeup sleep interrupted immediately by stop(), setSuspended(true), or NWPathMonitor changes.
+            _ = wakeSemaphore.wait(timeout: .now() + backoffSeconds)
         }
     }
 

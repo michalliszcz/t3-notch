@@ -908,4 +908,15 @@ struct T3NotchCoreTests {
         }
         return out
     }
+
+    @Test func remoteStudioStreamBackoffCapsAt300SecondsAndResetsAfterTraffic() {
+        var backoff: TimeInterval = 5.0
+        var seen: [TimeInterval] = []
+        for _ in 0..<8 {
+            backoff = RemoteStudioStream.nextBackoffSeconds(current: backoff, receivedAny: false)
+            seen.append(backoff)
+        }
+        #expect(seen == [10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0, 300.0])
+        #expect(RemoteStudioStream.nextBackoffSeconds(current: backoff, receivedAny: true) == 5.0)
+    }
 }

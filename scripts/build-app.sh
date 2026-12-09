@@ -7,7 +7,7 @@ cd "$ROOT"
 APP_NAME="T3 Notch"
 EXEC_NAME="T3Notch"
 BUNDLE_ID="dev.t3notch.app"
-VERSION="${VERSION:-0.3.6}"
+VERSION="${VERSION:-0.3.7}"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
