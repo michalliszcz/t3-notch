@@ -99,14 +99,6 @@ struct NotchDockBarView: View {
             )
             .fill(NotchTokens.surfaceTop)
         )
-        .overlay(
-            HardwareLeftWingRimShape(
-                topCornerRadius: ear,
-                bottomCornerRadius: NotchLayoutMetrics.hardwareWingBottomRadius,
-                visibleWingWidth: wingWidth
-            )
-            .stroke(NotchTokens.hairline, lineWidth: 1)
-        )
         .clipShape(
             HardwareLeftWingNotchShape(
                 topCornerRadius: ear,

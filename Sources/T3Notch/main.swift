@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.10"
+    static let version = "0.3.11"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -544,7 +544,7 @@ enum CLIEntry {
         )
 
         let studioGeom = NotchDisplayGeometry(closedHeight: 30, hardwareNotchWidth: 0)
-        let mbpGeom = NotchDisplayGeometry(closedHeight: 38, hardwareNotchWidth: 220)
+        let mbpGeom = NotchDisplayGeometry(closedHeight: 38.5, hardwareNotchWidth: 220)
 
         savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-busy.png"))
         savePreview(snapshot: demoClearSnap, geometry: studioGeom, expanded: false, width: 320, height: 56, to: dir.appendingPathComponent("compact-clear.png"))

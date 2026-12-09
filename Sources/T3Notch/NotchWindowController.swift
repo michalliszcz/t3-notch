@@ -385,9 +385,10 @@ final class NotchWindowController {
             }
         }
 
+        let scale = max(1, screen.backingScaleFactor)
         let x = round(sFrame.midX - cw * 0.5)
-        let dockY = round(sFrame.maxY - closedH)
-        let cardY = round(dockY - cardCanvasHeight)
+        let dockY = floor((sFrame.maxY - closedH) * scale) / scale
+        let cardY = floor((dockY - cardCanvasHeight) * scale) / scale
 
         dockPanel.setFrame(NSRect(x: x, y: dockY, width: cw, height: closedH), display: true)
         cardPanel.setFrame(NSRect(x: x, y: cardY, width: cw, height: cardCanvasHeight), display: true)
