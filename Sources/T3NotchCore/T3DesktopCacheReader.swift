@@ -160,6 +160,7 @@ public final class T3DesktopCacheReader: Sendable {
                   let parsed = Self.parseShellSnapshot(
                       from: jsonData,
                       expectedEnvironmentId: envId,
+                      environmentLabel: labelFromConfig,
                       now: now,
                       recentCompletedLimit: recentCompletedLimit
                   ) else {
@@ -1041,6 +1042,7 @@ public final class T3DesktopCacheReader: Sendable {
     public static func parseShellSnapshot(
         from jsonData: Data,
         expectedEnvironmentId: String? = nil,
+        environmentLabel: String? = nil,
         now: Date = Date(),
         recentCompletedLimit: Int = 6
     ) -> (snapshot: DashboardSnapshot, fallbackLabel: String?)? {
@@ -1058,19 +1060,34 @@ public final class T3DesktopCacheReader: Sendable {
         }
 
         var projects: [String: String] = [:]
+        var projectMonograms: [String: ProjectMonogram] = [:]
         var firstProjectTitle: String? = nil
+        var matchingLabelMonogram: ProjectMonogram? = nil
+        let normalizedEnvLabel = environmentLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
         if let rawProjects = snapObj["projects"] as? [[String: Any]] {
             for p in rawProjects {
                 if let deleted = p["deletedAt"] as? String, !deleted.isEmpty { continue }
                 guard let pid = p["id"] as? String else { continue }
                 let title = ((p["title"] as? String) ?? (p["name"] as? String) ?? "Project")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                projects[pid] = title.isEmpty ? "Project" : title
+                let finalProjTitle = title.isEmpty ? "Project" : title
+                projects[pid] = finalProjTitle
                 if firstProjectTitle == nil && !title.isEmpty && title.lowercased() != "no project" {
                     firstProjectTitle = title
                 }
+                if let icon = ProjectMonogram.parse(from: p["projectIcon"] as? [String: Any]) {
+                    projectMonograms[pid] = icon
+                    if let normalizedEnvLabel, !normalizedEnvLabel.isEmpty {
+                        let lowerTitle = finalProjTitle.lowercased()
+                        if lowerTitle == normalizedEnvLabel || normalizedEnvLabel.hasPrefix(lowerTitle) || lowerTitle.hasPrefix(normalizedEnvLabel) {
+                            matchingLabelMonogram = icon
+                        }
+                    }
+                }
             }
         }
+        let fallbackEnvMonogram = matchingLabelMonogram ?? (projectMonograms.count == 1 ? projectMonograms.values.first : nil)
 
         var active: [T3ThreadSummary] = []
         var completedRecent: [T3ThreadSummary] = []
@@ -1152,6 +1169,7 @@ public final class T3DesktopCacheReader: Sendable {
             let modelSlug = ((t["modelSelection"] as? [String: Any])?["model"] as? String) ?? ""
             let modelLabel = T3DatabaseReader.humanizeModel(modelSlug)
             let projectTitle = projects[projectId] ?? L10n.pick("Project", pl: "Projekt")
+            let projectMonogram = projectMonograms[projectId] ?? fallbackEnvMonogram
 
             let runStartedIso = (t["activityRunStartedAt"] as? String)
                 ?? (t["latestRunStartedAt"] as? String)
@@ -1194,7 +1212,8 @@ public final class T3DesktopCacheReader: Sendable {
                 activeDetail: detail,
                 backgroundTaskCount: awaitedBgTasks.count,
                 isSettled: isSettled,
-                hasActiveGoal: hasActiveGoal
+                hasActiveGoal: hasActiveGoal,
+                projectMonogram: projectMonogram
             )
 
             if isSettled && badge == .done {

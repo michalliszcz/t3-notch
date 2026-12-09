@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.5"
+    static let version = "0.3.6"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -241,6 +241,7 @@ enum CLIEntry {
                         "badge": t.badge.rawValue,
                         "badgeLabel": t.badgeLabel,
                         "hasActiveGoal": t.hasActiveGoal,
+                        "monogram": t.projectMonogram.map { ["text": $0.text, "color": $0.color] } ?? [:],
                         "detail": t.activeDetail ?? "",
                         "deepLink": t.deepLinkURL?.absoluteString ?? "",
                     ]
@@ -429,20 +430,24 @@ enum CLIEntry {
                     updatedAt: now,
                     activeDetail: "Replacing 15 title cards on the timeline",
                     backgroundTaskCount: 0,
-                    isSettled: false
+                    isSettled: false,
+                    sourceHostLabel: "Studio",
+                    hasActiveGoal: true,
+                    projectMonogram: ProjectMonogram(text: "ST", color: "pink")
                 ),
                 T3ThreadSummary(
                     id: "demo:podcast-ep12",
                     environmentId: liveSnap.environmentId,
                     title: "#43 podcast-ep12-exports",
-                    projectTitle: "acme-video",
+                    projectTitle: "Laptop",
                     modelLabel: "Sonnet 5.5",
-                    badge: .waiting,
+                    badge: .working,
                     startedAt: now.addingTimeInterval(-310),
                     updatedAt: now,
-                    activeDetail: "Waiting for a free Resolve slot (P9)",
-                    backgroundTaskCount: 1,
-                    isSettled: false
+                    activeDetail: "Waiting for build",
+                    backgroundTaskCount: 0,
+                    isSettled: false,
+                    projectMonogram: ProjectMonogram(text: "MB", color: "sky")
                 ),
             ],
             recentCompletedThreads: demoCompleted,

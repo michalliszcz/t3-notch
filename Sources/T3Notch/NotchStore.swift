@@ -81,7 +81,8 @@ final class NotchStore {
                     backgroundTaskCount: item.backgroundTaskCount,
                     isSettled: false,
                     sourceHostLabel: item.sourceHostLabel,
-                    hasActiveGoal: item.hasActiveGoal
+                    hasActiveGoal: item.hasActiveGoal,
+                    projectMonogram: item.projectMonogram
                 ))
             }
         }
@@ -111,7 +112,8 @@ final class NotchStore {
                     backgroundTaskCount: 0,
                     isSettled: true,
                     sourceHostLabel: item.sourceHostLabel,
-                    hasActiveGoal: item.hasActiveGoal
+                    hasActiveGoal: item.hasActiveGoal,
+                    projectMonogram: item.projectMonogram
                 ), at: 0)
             }
         }
