@@ -815,6 +815,34 @@ struct T3NotchCoreTests {
         #expect(parsed.snapshot.activeThreads[2].projectMonogram == ProjectMonogram(text: "AW", color: "emerald"))
     }
 
+    @Test func swipeToSettlePhysicsEligibilityRubberBandAndMomentumCommit() {
+        // Eligibility: only completed unsettled threads that can be settled
+        #expect(SwipeToSettlePhysics.isEligible(badge: .done, isSettledRow: false, canSettle: true))
+        #expect(!SwipeToSettlePhysics.isEligible(badge: .working, isSettledRow: false, canSettle: true))
+        #expect(!SwipeToSettlePhysics.isEligible(badge: .input, isSettledRow: false, canSettle: true))
+        #expect(!SwipeToSettlePhysics.isEligible(badge: .done, isSettledRow: true, canSettle: true))
+        #expect(!SwipeToSettlePhysics.isEligible(badge: .done, isSettledRow: false, canSettle: false))
+
+        // 1:1 tracking inside travel range, soft rubber-band at right wall and past left overshoot
+        #expect(SwipeToSettlePhysics.rubberBand(-50) == -50)
+        #expect(SwipeToSettlePhysics.rubberBand(20) > 0 && SwipeToSettlePhysics.rubberBand(20) < 6)
+        #expect(SwipeToSettlePhysics.rubberBand(-220) < -SwipeToSettlePhysics.maxUnresistedTravel)
+        #expect(SwipeToSettlePhysics.rubberBand(-220) > -180)
+
+        // Armed threshold & progress
+        #expect(SwipeToSettlePhysics.progress(offset: 0) == 0)
+        #expect(!SwipeToSettlePhysics.isArmed(offset: -75))
+        #expect(SwipeToSettlePhysics.isArmed(offset: -76))
+        #expect(SwipeToSettlePhysics.progress(offset: -92) == 1)
+
+        // Commit decisions: distance, fast flick momentum projection, slow short release, cancelled gesture
+        #expect(SwipeToSettlePhysics.shouldCommit(offset: -76, velocityPxPerSec: 0, cancelled: false))
+        #expect(!SwipeToSettlePhysics.shouldCommit(offset: -76, velocityPxPerSec: 0, cancelled: true))
+        #expect(!SwipeToSettlePhysics.shouldCommit(offset: -40, velocityPxPerSec: -50, cancelled: false))
+        #expect(SwipeToSettlePhysics.shouldCommit(offset: -30, velocityPxPerSec: -800, cancelled: false))
+        #expect(!SwipeToSettlePhysics.shouldCommit(offset: -10, velocityPxPerSec: -1200, cancelled: false))
+    }
+
     // MARK: - LevelDB / Chromium IDB Test Fixtures
 
     private func appendTestVarint(_ value: UInt64, to data: inout Data) {
