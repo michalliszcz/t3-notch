@@ -168,6 +168,8 @@ public final class RemoteStudioStream: @unchecked Sendable {
     private var generation: UInt64 = 0
     private let workerQueue = DispatchQueue(label: "dev.t3notch.app.remote-stream", qos: .utility)
     private let wakeSemaphore = DispatchSemaphore(value: 0)
+    private var isWaitingForBackoff = false
+    private var hasSeenInitialPath = false
     private var pathMonitor: NWPathMonitor?
 
     public static func nextBackoffSeconds(current: TimeInterval, receivedAny: Bool) -> TimeInterval {
@@ -193,14 +195,20 @@ public final class RemoteStudioStream: @unchecked Sendable {
         }
         isStarted = true
         isSuspended = false
+        hasSeenInitialPath = false
         generation &+= 1
         let gen = generation
         lock.unlock()
 
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            if path.status == .satisfied {
-                self?.wakeSemaphore.signal()
+            guard let self else { return }
+            self.lock.lock()
+            let isInitial = !self.hasSeenInitialPath
+            self.hasSeenInitialPath = true
+            self.lock.unlock()
+            if !isInitial && path.status == .satisfied {
+                self.signalWakeIfWaiting()
             }
         }
         monitor.start(queue: DispatchQueue(label: "dev.t3notch.app.remote-path", qos: .utility))
@@ -220,13 +228,15 @@ public final class RemoteStudioStream: @unchecked Sendable {
         let proc = currentProcess
         let stdinPipe = currentStdinPipe
         let monitor = pathMonitor
+        let shouldSignal = isWaitingForBackoff
+        if shouldSignal { isWaitingForBackoff = false }
         currentProcess = nil
         currentStdinPipe = nil
         pathMonitor = nil
         lock.unlock()
 
         monitor?.cancel()
-        wakeSemaphore.signal()
+        if shouldSignal { wakeSemaphore.signal() }
         try? stdinPipe?.fileHandleForWriting.close()
         if let proc, proc.isRunning {
             proc.terminate()
@@ -244,14 +254,19 @@ public final class RemoteStudioStream: @unchecked Sendable {
         let gen = generation
         let proc = currentProcess
         let stdinPipe = currentStdinPipe
+        var shouldSignal = false
         if suspended {
             currentProcess = nil
             currentStdinPipe = nil
+            if isWaitingForBackoff {
+                isWaitingForBackoff = false
+                shouldSignal = true
+            }
         }
         lock.unlock()
 
         if suspended {
-            wakeSemaphore.signal()
+            if shouldSignal { wakeSemaphore.signal() }
             try? stdinPipe?.fileHandleForWriting.close()
             if let proc, proc.isRunning {
                 proc.terminate()
@@ -262,6 +277,14 @@ public final class RemoteStudioStream: @unchecked Sendable {
                 self?.runLoop(generation: gen)
             }
         }
+    }
+
+    private func signalWakeIfWaiting() {
+        lock.lock()
+        let shouldSignal = isWaitingForBackoff
+        if shouldSignal { isWaitingForBackoff = false }
+        lock.unlock()
+        if shouldSignal { wakeSemaphore.signal() }
     }
 
     private func isCurrentGeneration(_ gen: UInt64) -> Bool {
@@ -280,8 +303,18 @@ public final class RemoteStudioStream: @unchecked Sendable {
             onConnectionStateChanged(false)
             backoffSeconds = Self.nextBackoffSeconds(current: backoffSeconds, receivedAny: receivedAny)
 
-            // Zero-wakeup sleep interrupted immediately by stop(), setSuspended(true), or NWPathMonitor changes.
+            lock.lock()
+            let canWait = isStarted && !isSuspended && generation == gen
+            if canWait { isWaitingForBackoff = true }
+            lock.unlock()
+            if !canWait { break }
+
+            // Zero-wakeup sleep interrupted immediately by stop(), setSuspended(true), or subsequent NWPathMonitor changes.
             _ = wakeSemaphore.wait(timeout: .now() + backoffSeconds)
+
+            lock.lock()
+            isWaitingForBackoff = false
+            lock.unlock()
         }
     }
 

@@ -163,6 +163,9 @@ final class SpinningDashedHostView: NSView {
     private let shapeLayer = CAShapeLayer()
     private var currentSize: CGFloat = 0
     private var currentLineWidth: CGFloat = 0
+    private var spinTimer: Timer?
+    private var stepIndex: Int = 0
+    private var isSpinningActive: Bool = false
 
     init(size: CGFloat, lineWidth: CGFloat) {
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
@@ -185,9 +188,12 @@ final class SpinningDashedHostView: NSView {
         currentSize = size
         currentLineWidth = lineWidth
         let boundsRect = CGRect(x: 0, y: 0, width: size, height: size)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         shapeLayer.bounds = boundsRect
         shapeLayer.position = CGPoint(x: size * 0.5, y: size * 0.5)
         shapeLayer.lineWidth = lineWidth
+        CATransaction.commit()
 
         let path = CGMutablePath()
         let cx = size * 0.5
@@ -214,26 +220,60 @@ final class SpinningDashedHostView: NSView {
     override func layout() {
         super.layout()
         if bounds.width > 0 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             shapeLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            CATransaction.commit()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopTimer()
+        } else if isSpinningActive {
+            startTimerIfNeeded()
         }
     }
 
     func setSpinning(_ active: Bool) {
-        let key = "t3notch.spin"
+        isSpinningActive = active
         if active {
-            guard shapeLayer.animation(forKey: key) == nil else { return }
-            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
-            anim.fromValue = 0.0
-            anim.toValue = -Double.pi * 2.0
-            anim.duration = 2.8
-            anim.repeatCount = .infinity
-            anim.isRemovedOnCompletion = false
-            // Cap WindowServer compositor wakes on 120Hz ProMotion displays (12fps is smooth for a 15px 2.8s spinner).
-            anim.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 15, preferred: 12)
-            shapeLayer.add(anim, forKey: key)
+            if window != nil {
+                startTimerIfNeeded()
+            }
         } else {
-            shapeLayer.removeAnimation(forKey: key)
+            stopTimer()
         }
+    }
+
+    /// Discrete ~5.7 Hz (16 steps / 2.8 s = 22.5 deg per tick) rotation with implicit CA animations disabled.
+    /// Avoids CABasicAnimation locking macOS ProMotion WindowServer to 120 Hz full-frame recomposition.
+    private func startTimerIfNeeded() {
+        guard spinTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.175, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.advanceStep()
+            }
+        }
+        timer.tolerance = 0.035
+        RunLoop.main.add(timer, forMode: .common)
+        spinTimer = timer
+    }
+
+    private func stopTimer() {
+        spinTimer?.invalidate()
+        spinTimer = nil
+    }
+
+    private func advanceStep() {
+        guard let window, window.isVisible, window.alphaValue > 0.01 else { return }
+        stepIndex = (stepIndex + 1) % 16
+        let angle = -CGFloat(stepIndex) * (.pi / 8.0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shapeLayer.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
+        CATransaction.commit()
     }
 }
 
