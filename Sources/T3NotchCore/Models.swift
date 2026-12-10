@@ -386,7 +386,14 @@ public enum UploadPipelineStep: Int, Sendable, Equatable, CaseIterable {
     }
 }
 
+public enum UploadStepAction: Sendable, Equatable {
+    case revealFile(path: String)
+    case openSafari(url: URL)
+}
+
 public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
+    public static let completedRetentionSeconds: TimeInterval = 15 * 60
+
     public let id: String
     public let label: String
     public let pid: Int32
@@ -400,7 +407,12 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
     public let sentMB: Int?
     public let tier: String?
     public let bunnyGuid: String?
+    public let bunnyLibraryId: String?
+    public let bunnyUrl: String?
     public let bunnyStatus: Int?
+    public let filePath: String?
+    public let projectUrl: String?
+    public let projectMode: String?
     public let retryNote: String?
     public let parallelNote: String?
     public let threadId: String?
@@ -409,6 +421,7 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
     public let stageStartedAt: Date?
     public let updatedAt: Date?
     public let progressChangedAt: Date?
+    public let completedAt: Date?
 
     public init(
         id: String,
@@ -424,7 +437,12 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         sentMB: Int? = nil,
         tier: String? = nil,
         bunnyGuid: String? = nil,
+        bunnyLibraryId: String? = nil,
+        bunnyUrl: String? = nil,
         bunnyStatus: Int? = nil,
+        filePath: String? = nil,
+        projectUrl: String? = nil,
+        projectMode: String? = nil,
         retryNote: String? = nil,
         parallelNote: String? = nil,
         threadId: String? = nil,
@@ -432,7 +450,8 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         startedAt: Date? = nil,
         stageStartedAt: Date? = nil,
         updatedAt: Date? = nil,
-        progressChangedAt: Date? = nil
+        progressChangedAt: Date? = nil,
+        completedAt: Date? = nil
     ) {
         self.id = id
         self.label = label
@@ -447,7 +466,12 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         self.sentMB = sentMB
         self.tier = tier
         self.bunnyGuid = bunnyGuid
+        self.bunnyLibraryId = bunnyLibraryId
+        self.bunnyUrl = bunnyUrl
         self.bunnyStatus = bunnyStatus
+        self.filePath = filePath
+        self.projectUrl = projectUrl
+        self.projectMode = projectMode
         self.retryNote = retryNote
         self.parallelNote = parallelNote
         self.threadId = threadId
@@ -456,13 +480,15 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         self.stageStartedAt = stageStartedAt
         self.updatedAt = updatedAt
         self.progressChangedAt = progressChangedAt
+        self.completedAt = completedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, label, pid, parentPid, project, stage, detail, progress
-        case speedMbps, sizeMB, sentMB, tier, bunnyGuid, bunnyStatus
+        case speedMbps, sizeMB, sentMB, tier, bunnyGuid, bunnyLibraryId, bunnyUrl, bunnyStatus
+        case filePath, projectUrl, projectMode
         case retryNote, parallelNote, threadId, environmentId
-        case startedAt, stageStartedAt, updatedAt, progressChangedAt
+        case startedAt, stageStartedAt, updatedAt, progressChangedAt, completedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -480,7 +506,12 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         self.sentMB = try c.decodeIfPresent(Int.self, forKey: .sentMB)
         self.tier = try c.decodeIfPresent(String.self, forKey: .tier)
         self.bunnyGuid = try c.decodeIfPresent(String.self, forKey: .bunnyGuid)
+        self.bunnyLibraryId = try c.decodeIfPresent(String.self, forKey: .bunnyLibraryId)
+        self.bunnyUrl = try c.decodeIfPresent(String.self, forKey: .bunnyUrl)
         self.bunnyStatus = try c.decodeIfPresent(Int.self, forKey: .bunnyStatus)
+        self.filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+        self.projectUrl = try c.decodeIfPresent(String.self, forKey: .projectUrl)
+        self.projectMode = try c.decodeIfPresent(String.self, forKey: .projectMode)
         self.retryNote = try c.decodeIfPresent(String.self, forKey: .retryNote)
         self.parallelNote = try c.decodeIfPresent(String.self, forKey: .parallelNote)
         self.threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
@@ -489,6 +520,7 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         self.stageStartedAt = try c.decodeIfPresent(Date.self, forKey: .stageStartedAt)
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
         self.progressChangedAt = try c.decodeIfPresent(Date.self, forKey: .progressChangedAt)
+        self.completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
     }
 
     public func withEnvironmentId(_ envId: String?) -> UploadActivity {
@@ -506,7 +538,12 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
             sentMB: sentMB,
             tier: tier,
             bunnyGuid: bunnyGuid,
+            bunnyLibraryId: bunnyLibraryId,
+            bunnyUrl: bunnyUrl,
             bunnyStatus: bunnyStatus,
+            filePath: filePath,
+            projectUrl: projectUrl,
+            projectMode: projectMode,
             retryNote: retryNote,
             parallelNote: parallelNote,
             threadId: threadId,
@@ -514,7 +551,8 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
             startedAt: startedAt,
             stageStartedAt: stageStartedAt,
             updatedAt: updatedAt,
-            progressChangedAt: progressChangedAt
+            progressChangedAt: progressChangedAt,
+            completedAt: completedAt
         )
     }
 
@@ -547,8 +585,13 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
             sizeMB: sizeMB,
             sentMB: sentMB,
             tier: tier ?? parent.tier,
-            bunnyGuid: bunnyGuid,
-            bunnyStatus: bunnyStatus,
+            bunnyGuid: bunnyGuid ?? parent.bunnyGuid,
+            bunnyLibraryId: bunnyLibraryId ?? parent.bunnyLibraryId,
+            bunnyUrl: bunnyUrl ?? parent.bunnyUrl,
+            bunnyStatus: bunnyStatus ?? parent.bunnyStatus,
+            filePath: filePath ?? parent.filePath,
+            projectUrl: projectUrl ?? parent.projectUrl,
+            projectMode: projectMode ?? parent.projectMode,
             retryNote: retryNote,
             parallelNote: mergedParallel,
             threadId: threadId ?? parent.threadId,
@@ -556,8 +599,111 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
             startedAt: earlierStart,
             stageStartedAt: stageStartedAt,
             updatedAt: updatedAt,
-            progressChangedAt: progressChangedAt
+            progressChangedAt: progressChangedAt,
+            completedAt: completedAt ?? parent.completedAt
         )
+    }
+
+    public var isCompleted: Bool {
+        stage?.lowercased() == "done" || completedAt != nil
+    }
+
+    public func isExpiredCompleted(at now: Date, ttl: TimeInterval = UploadActivity.completedRetentionSeconds) -> Bool {
+        guard isCompleted else { return false }
+        guard let ref = completedAt ?? updatedAt ?? startedAt else { return true }
+        return now.timeIntervalSince(ref) > ttl
+    }
+
+    public var isShowcaseProject: Bool {
+        projectMode?.lowercased() == "showcase"
+    }
+
+    public var destinationLabel: String {
+        isShowcaseProject ? "Showcase" : L10n.pick("Project", pl: "Projekt")
+    }
+
+    public var resolvedBunnyURL: URL? {
+        if let raw = bunnyUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let url = Self.safeHTTPURL(raw) {
+            return url
+        }
+        guard let lib = bunnyLibraryId?.trimmingCharacters(in: .whitespacesAndNewlines), !lib.isEmpty,
+              let guid = bunnyGuid?.trimmingCharacters(in: .whitespacesAndNewlines), !guid.isEmpty else {
+            return nil
+        }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "dash.bunny.net"
+        comps.path = "/stream/\(lib)/library/overview"
+        comps.queryItems = [URLQueryItem(name: "vid", value: guid)]
+        return comps.url
+    }
+
+    public var resolvedProjectURL: URL? {
+        guard let raw = projectUrl?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return Self.safeHTTPURL(raw)
+    }
+
+    private static func safeHTTPURL(_ raw: String) -> URL? {
+        guard !raw.isEmpty,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              url.host != nil else {
+            return nil
+        }
+        return url
+    }
+
+    public func action(for step: UploadPipelineStep, allowLocalReveal: Bool = true) -> UploadStepAction? {
+        let active = pipelineStep
+        switch step {
+        case .prepare:
+            guard allowLocalReveal,
+                  let path = filePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !path.isEmpty else {
+                return nil
+            }
+            return .revealFile(path: path)
+        case .upload:
+            guard isCompleted || (active?.rawValue ?? -1) >= UploadPipelineStep.upload.rawValue,
+                  let url = resolvedBunnyURL else {
+                return nil
+            }
+            return .openSafari(url: url)
+        case .encode:
+            guard isCompleted || (active?.rawValue ?? -1) >= UploadPipelineStep.encode.rawValue,
+                  let url = resolvedBunnyURL else {
+                return nil
+            }
+            return .openSafari(url: url)
+        case .finalize:
+            guard isCompleted || active == .finalize,
+                  let url = resolvedProjectURL else {
+                return nil
+            }
+            return .openSafari(url: url)
+        }
+    }
+
+    public func helpText(for step: UploadPipelineStep, allowLocalReveal: Bool = true) -> String? {
+        guard let act = action(for: step, allowLocalReveal: allowLocalReveal) else { return nil }
+        switch act {
+        case .revealFile(let path):
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            return L10n.pick("Reveal \(name) in Finder", pl: "Pokaż \(name) w Finderze")
+        case .openSafari:
+            switch step {
+            case .upload, .encode:
+                return L10n.pick("Open in Bunny Stream (Safari)", pl: "Otwórz plik w Bunny Stream (Safari)")
+            case .finalize:
+                return isShowcaseProject
+                    ? L10n.pick("Open Showcase in Safari", pl: "Otwórz Showcase w Safari")
+                    : L10n.pick("Open project in Safari", pl: "Otwórz projekt w Safari")
+            case .prepare:
+                return nil
+            }
+        }
     }
 
     public var pipelineStep: UploadPipelineStep? {
@@ -587,6 +733,7 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         case "admin_attach": return L10n.pick("Attaching to admin", pl: "Wpinam w admin")
         case "onedrive": return "OneDrive"
         case "batch": return L10n.pick("Batch upload", pl: "Paczka wrzutowa")
+        case "done": return L10n.pick("Uploaded", pl: "Wrzut gotowy")
         default: return stage
         }
     }
@@ -615,6 +762,7 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
     }
 
     public func stallDuration(at now: Date) -> TimeInterval? {
+        if isCompleted { return nil }
         if let retryNote, !retryNote.isEmpty {
             let ref = progressChangedAt ?? stageStartedAt ?? startedAt ?? now
             return max(0, now.timeIntervalSince(ref))
@@ -653,6 +801,7 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
     }
 
     public func isStalled(at now: Date) -> Bool {
+        if isCompleted { return false }
         if let bunnyStatus, bunnyStatus == 5 || bunnyStatus == 6 {
             return true
         }
@@ -660,6 +809,13 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
     }
 
     public func summaryDetail(at now: Date) -> String {
+        if isCompleted {
+            var doneParts: [String] = [L10n.pick("Ready", pl: "Gotowe")]
+            if let project, !project.isEmpty {
+                doneParts.append(project)
+            }
+            return doneParts.joined(separator: " · ")
+        }
         let stalled = isStalled(at: now)
         let stallDur = stallDuration(at: now)
         var parts: [String] = []
@@ -731,10 +887,18 @@ public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
         if let bunnyGuid, !bunnyGuid.isEmpty {
             lines.append("GUID: \(bunnyGuid)")
         }
-        if let elapsed = DurationFormatter.short(from: startedAt, now: now) {
+        if let filePath, !filePath.isEmpty {
+            lines.append(L10n.pick("File: \(URL(fileURLWithPath: filePath).lastPathComponent)", pl: "Plik: \(URL(fileURLWithPath: filePath).lastPathComponent)"))
+        }
+        if let projectURL = resolvedProjectURL {
+            lines.append("\(destinationLabel): \(projectURL.absoluteString)")
+        }
+        if let elapsed = DurationFormatter.short(from: startedAt, now: now), !isCompleted {
             lines.append(L10n.pick("Elapsed: \(elapsed)", pl: "Czas: \(elapsed)"))
         }
-        lines.append("PID: \(pid)")
+        if !isCompleted {
+            lines.append("PID: \(pid)")
+        }
         return lines.joined(separator: "\n")
     }
 }
@@ -1076,7 +1240,7 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
         if let gpuStart = gpu.activeJob?.startedAt, now.timeIntervalSince(gpuStart) < 60 {
             return true
         }
-        for u in uploads {
+        for u in activeUploads {
             if let s = u.startedAt, now.timeIntervalSince(s) < 60 {
                 return true
             }
@@ -1116,6 +1280,14 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
         return gpu.isBusy || !gpu.waitingTickets.isEmpty || !uploads.isEmpty
     }
 
+    public var activeUploads: [UploadActivity] {
+        uploads.filter { !$0.isCompleted }
+    }
+
+    public var completedUploads: [UploadActivity] {
+        uploads.filter(\.isCompleted)
+    }
+
     public var isCompletelyIdle: Bool {
         runningThreads.isEmpty
             && attentionThreads.isEmpty
@@ -1124,7 +1296,7 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
             && resolve.activeExports.isEmpty
             && !gpu.isBusy
             && gpu.waitingTickets.isEmpty
-            && uploads.isEmpty
+            && activeUploads.isEmpty
     }
 
     public var glanceMode: MachineGlanceMode {
@@ -1135,6 +1307,7 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
 
         var parts: [String] = []
         let running = runningThreads
+        let ongoingUploads = activeUploads
         if let first = running.first {
             parts.append(Self.compactTitle(first.title))
         }
@@ -1147,7 +1320,7 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
         if let exp = resolve.activeExports.first, parts.isEmpty {
             parts.append(L10n.pick("Export: \(Self.compactTitle(exp.name))", pl: "Eksport: \(Self.compactTitle(exp.name))"))
         }
-        if let up = uploads.first, parts.isEmpty {
+        if let up = ongoingUploads.first, parts.isEmpty {
             parts.append(L10n.pick("Upload: \(Self.compactTitle(up.label))", pl: "Wrzut: \(Self.compactTitle(up.label))"))
         }
 
@@ -1155,7 +1328,7 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
             + (running.isEmpty && resolve.isBusyOrReserved ? 1 : 0)
             + (running.isEmpty && gpu.isBusy ? 1 : 0)
             + resolve.activeExports.count
-            + uploads.count
+            + ongoingUploads.count
 
         if workUnits > 0 || totalQueuedItemsCount > 0 {
             let summary = parts.first ?? (totalQueuedItemsCount > 0 ? L10n.pick("Queue (\(totalQueuedItemsCount))", pl: "Kolejka (\(totalQueuedItemsCount))") : L10n.pick("Running", pl: "W toku"))

@@ -49,6 +49,8 @@ final class NotchStore {
     var optimisticallySettledIds: Set<String> = []
     var optimisticallyUnsettledIds: Set<String> = []
     var queuedSettleAtTurnEndIds: Set<String> = []
+    /// Ręcznie zamknięte ukończone wrzuty (`id|completedAtEpoch`)
+    var dismissedUploadKeys: Set<String> = []
 
     var onVisibilityChanged: (() -> Void)?
     var onExpansionChanged: (() -> Void)?
@@ -145,6 +147,50 @@ final class NotchStore {
 
     var settleableOlderDoneThreads: [T3ThreadSummary] {
         displayedOlderDoneThreads.filter { canSettle($0) }
+    }
+
+    private static func uploadDismissKey(_ upload: UploadActivity) -> String {
+        "\(upload.id)|\(Int(upload.completedAt?.timeIntervalSince1970 ?? 0))"
+    }
+
+    var displayedUploads: [UploadActivity] {
+        snapshot.uploads.filter { up in
+            if up.isCompleted {
+                if dismissedUploadKeys.contains(Self.uploadDismissKey(up)) { return false }
+                if up.isExpiredCompleted(at: now) { return false }
+            }
+            return true
+        }
+    }
+
+    var displayedActiveUploads: [UploadActivity] {
+        displayedUploads.filter { !$0.isCompleted }
+    }
+
+    var displayedCompletedUploads: [UploadActivity] {
+        displayedUploads.filter(\.isCompleted)
+    }
+
+    func isLocalUpload(_ upload: UploadActivity) -> Bool {
+        upload.environmentId == nil
+            || upload.environmentId?.isEmpty == true
+            || localSnapshot.environmentId.isEmpty
+            || upload.environmentId == localSnapshot.environmentId
+    }
+
+    func dismissCompletedUpload(_ upload: UploadActivity) {
+        guard upload.isCompleted else { return }
+        let key = Self.uploadDismissKey(upload)
+        performAnimatedStateChange(expanding: true) {
+            dismissedUploadKeys.insert(key)
+        }
+        if isLocalUpload(upload) {
+            let reader = collector.queuesReader
+            let id = upload.id
+            Task.detached(priority: .utility) {
+                reader.removeCompletedUploadState(id: id)
+            }
+        }
     }
 
     private static let hasLocalQueues = StudioQueuesReader().hasConfiguredLocalQueues
@@ -707,6 +753,10 @@ final class NotchStore {
         self.optimisticallySettledIds.subtract(settledIdsInDB)
         self.optimisticallyUnsettledIds.subtract(activeIdsInDB)
         self.queuedSettleAtTurnEndIds.subtract(settledIdsInDB)
+        if !self.dismissedUploadKeys.isEmpty {
+            let liveDoneKeys = Set(nextSnapshot.completedUploads.map(Self.uploadDismissKey))
+            self.dismissedUploadKeys.formIntersection(liveDoneKeys)
+        }
 
         let (updatedBadges, detectedAlert) = NotchEventDetector.detectTransition(
             previousBadges: self.previousBadges,

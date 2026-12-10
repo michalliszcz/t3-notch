@@ -50,4 +50,34 @@ enum T3Navigator {
             NSWorkspace.shared.openApplication(at: appURL, configuration: config, completionHandler: nil)
         }
     }
+
+    static func revealInFinder(path: String) {
+        let expanded = (path as NSString).expandingTildeInPath
+        guard !expanded.isEmpty, FileManager.default.fileExists(atPath: expanded) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expanded)])
+    }
+
+    static func openInSafari(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let safariURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari")
+            ?? (FileManager.default.fileExists(atPath: "/Applications/Safari.app")
+                ? URL(fileURLWithPath: "/Applications/Safari.app")
+                : nil)
+        if let safariURL {
+            NSWorkspace.shared.open([url], withApplicationAt: safariURL, configuration: config, completionHandler: nil)
+        } else {
+            NSWorkspace.shared.open(url, configuration: config, completionHandler: nil)
+        }
+    }
+
+    static func performUploadAction(_ action: UploadStepAction) {
+        switch action {
+        case .revealFile(let path):
+            revealInFinder(path: path)
+        case .openSafari(let url):
+            openInSafari(url)
+        }
+    }
 }

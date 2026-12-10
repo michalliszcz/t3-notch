@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.12"
+    static let version = "0.3.13"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -275,7 +275,13 @@ enum CLIEntry {
                         "sentMB": u.sentMB as Any,
                         "tier": u.tier ?? "",
                         "bunnyGuid": u.bunnyGuid ?? "",
+                        "bunnyLibraryId": u.bunnyLibraryId ?? "",
+                        "bunnyUrl": u.resolvedBunnyURL?.absoluteString ?? "",
                         "bunnyStatus": u.bunnyStatus as Any,
+                        "filePath": u.filePath ?? "",
+                        "projectUrl": u.resolvedProjectURL?.absoluteString ?? "",
+                        "projectMode": u.projectMode ?? "",
+                        "isCompleted": u.isCompleted,
                         "isStalled": u.isStalled(at: snap.capturedAt),
                         "summary": u.summaryDetail(at: snap.capturedAt),
                         "threadId": u.threadId ?? "",
@@ -564,6 +570,8 @@ enum CLIEntry {
                     sentMB: 27,
                     tier: "standard",
                     bunnyGuid: "11111111-2222-3333-4444-555555555555",
+                    bunnyLibraryId: "100001",
+                    filePath: "/Users/demo/Renders/Brand_Promo_v3.mp4",
                     threadId: "demo:launch-film",
                     environmentId: liveSnap.environmentId,
                     startedAt: now.addingTimeInterval(-38),
@@ -593,13 +601,49 @@ enum CLIEntry {
                     sizeMB: 40,
                     tier: "premium",
                     bunnyGuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    bunnyLibraryId: "100001",
                     bunnyStatus: 2,
+                    filePath: "/Users/demo/Renders/Launch_Film_Cut_v1.mp4",
                     threadId: "demo:launch-film",
                     environmentId: liveSnap.environmentId,
                     startedAt: now.addingTimeInterval(-660),
                     stageStartedAt: now.addingTimeInterval(-620),
                     updatedAt: now.addingTimeInterval(-4),
                     progressChangedAt: now.addingTimeInterval(-620)
+                ),
+            ]
+        )
+
+        let demoCompletedUploadSnap = DashboardSnapshot(
+            capturedAt: now,
+            environmentId: liveSnap.environmentId,
+            activeThreads: [],
+            recentCompletedThreads: demoCompleted,
+            completedTodayCount: 6,
+            resolve: ResolveQueueSnapshot(state: .free(lastProject: "Acme Launch Film", releasedAt: nil)),
+            gpu: GPUQueueSnapshot(),
+            uploads: [
+                UploadActivity(
+                    id: "u-done",
+                    label: "Launch Film Cut v1",
+                    pid: 42002,
+                    project: "Acme / Launch Film",
+                    stage: "done",
+                    progress: 100,
+                    sizeMB: 40,
+                    tier: "standard",
+                    bunnyGuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    bunnyLibraryId: "100001",
+                    filePath: "/Users/demo/Renders/Launch_Film_Cut_v1.mp4",
+                    projectUrl: "https://example.com/project/acme-launch-film",
+                    projectMode: "showcase",
+                    threadId: "demo:launch-film",
+                    environmentId: liveSnap.environmentId,
+                    startedAt: now.addingTimeInterval(-140),
+                    stageStartedAt: now.addingTimeInterval(-12),
+                    updatedAt: now.addingTimeInterval(-12),
+                    progressChangedAt: now.addingTimeInterval(-12),
+                    completedAt: now.addingTimeInterval(-12)
                 ),
             ]
         )
@@ -617,9 +661,11 @@ enum CLIEntry {
 
         savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-busy.png"))
         savePreview(snapshot: demoStalledUploadSnap, geometry: studioGeom, expanded: false, width: 460, height: 56, to: dir.appendingPathComponent("compact-upload-stalled.png"))
+        savePreview(snapshot: demoCompletedUploadSnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-upload-done.png"))
         savePreview(snapshot: demoClearSnap, geometry: studioGeom, expanded: false, width: 320, height: 56, to: dir.appendingPathComponent("compact-clear.png"))
         savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 540, to: dir.appendingPathComponent("expanded-busy.png"))
         savePreview(snapshot: demoStalledUploadSnap, geometry: studioGeom, expanded: true, width: 520, height: 340, to: dir.appendingPathComponent("expanded-upload-stalled.png"))
+        savePreview(snapshot: demoCompletedUploadSnap, geometry: studioGeom, expanded: true, width: 520, height: 280, to: dir.appendingPathComponent("expanded-upload-done.png"))
         savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 540, to: dir.appendingPathComponent("expanded-live.png"))
 
         savePreview(snapshot: demoClearSnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-left-dot.png"))
