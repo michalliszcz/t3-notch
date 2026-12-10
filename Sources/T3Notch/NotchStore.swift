@@ -182,6 +182,7 @@ final class NotchStore {
         let candidateQueueDirs = [
             home.appendingPathComponent(".local/state/resolve-kolejka/czekaja"),
             home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
+            home.appendingPathComponent(".local/state/mp-wrzut/aktywne"),
         ]
         let ensureDirs = candidateQueueDirs.filter { fm.fileExists(atPath: $0.deletingLastPathComponent().path) }
         let desktopReader = self.desktopCacheReader
@@ -195,6 +196,8 @@ final class NotchStore {
             home.appendingPathComponent(".local/state/eksport-dostawa"),
             home.appendingPathComponent(".local/state/gpu-kolejka"),
             home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
+            home.appendingPathComponent(".local/state/mp-wrzut"),
+            home.appendingPathComponent(".local/state/mp-wrzut/aktywne"),
         ]
         watcher = DirectoryWatcher(
             urls: watchedURLs,
@@ -651,8 +654,10 @@ final class NotchStore {
                 previousUploads: prevUploads
             )
             if shouldScanUploads {
-                self.cachedUploads = nextLocal.uploads
                 self.lastUploadsCheck = checkTime
+            }
+            if self.cachedUploads != nextLocal.uploads {
+                self.cachedUploads = nextLocal.uploads
             }
 
             self.localSnapshot = nextLocal

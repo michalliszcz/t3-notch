@@ -1039,4 +1039,182 @@ struct T3NotchCoreTests {
         #expect(split.primary.map(\.id) == ["running-old", "done-fresh", "done-unsettled-by-user"])
         #expect(split.olderDone.map(\.id) == ["done-stale"])
     }
+
+    @Test func extractUploadLabelFromArgsPreservesSpacesAndFallback() {
+        let args = [
+            "/opt/homebrew/bin/python3",
+            "/Users/me/claude-skills/mp-wrzut/scripts/wrzut.py",
+            "--plik", "/tmp/Acme_Launch_Film_v1.mp4",
+            "--projekt", "7",
+            "--label", "Launch Film Final v1",
+            "--hero", "--priorytet",
+        ]
+        #expect(StudioQueuesReader.extractUploadLabel(fromArgs: args) == "Launch Film Final v1")
+
+        let eqArgs = ["python3", "wrzut.py", "--label=Teaser B v2", "--standard"]
+        #expect(StudioQueuesReader.extractUploadLabel(fromArgs: eqArgs) == "Teaser B v2")
+
+        let unquotedCmd = "python3 wrzut.py --label Launch Film Final v1 --hero"
+        #expect(StudioQueuesReader.extractUploadLabel(from: unquotedCmd) == "Launch Film Final v1")
+    }
+
+    @Test func uploadTelemetryFilesDecodeMergeParentAndFilterDeadPids() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3notch-upload-\(UUID().uuidString)")
+        let activeDir = tmp.appendingPathComponent(".local/state/mp-wrzut/aktywne")
+        try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let myPid = getpid()
+        let parentPid = getppid()
+
+        let parentJSON: [String: Any] = [
+            "id": "mpa-\(parentPid)",
+            "pid": parentPid,
+            "label": "Launch Film Cut v1",
+            "project": "Acme / Launch Film",
+            "stage": "onedrive",
+            "progress": 40,
+            "thread_id": "mcp:launch:test-123",
+            "started_at": "2026-12-10T15:55:00Z",
+            "stage_started_at": "2026-12-10T15:56:00Z",
+            "updated_at": "2026-12-10T15:56:10Z",
+        ]
+        let childJSON: [String: Any] = [
+            "id": "wrzut-\(myPid)",
+            "pid": myPid,
+            "parent_pid": parentPid,
+            "label": "Launch Film Cut v1",
+            "project": "Acme / Launch Film",
+            "stage": "bunny_encode",
+            "progress": 35,
+            "tier": "premium",
+            "bunny_guid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "bunny_status": 3,
+            "size_mb": 40,
+            "started_at": "2026-12-10T15:55:12Z",
+            "stage_started_at": "2026-12-10T15:55:25Z",
+            "updated_at": "2026-12-10T15:56:15Z",
+            "progress_changed_at": "2026-12-10T15:56:12Z",
+        ]
+        let deadJSON: [String: Any] = [
+            "id": "wrzut-999999",
+            "pid": 999_999,
+            "label": "Stale Ghost",
+            "stage": "bunny_encode",
+        ]
+
+        try JSONSerialization.data(withJSONObject: parentJSON).write(to: activeDir.appendingPathComponent("mpa-\(parentPid).json"))
+        try JSONSerialization.data(withJSONObject: childJSON).write(to: activeDir.appendingPathComponent("wrzut-\(myPid).json"))
+        try JSONSerialization.data(withJSONObject: deadJSON).write(to: activeDir.appendingPathComponent("dead.json"))
+
+        let reader = StudioQueuesReader(homeDir: tmp)
+        #expect(reader.hasConfiguredLocalQueues)
+        let uploads = reader.readActiveUploads(scanProcesses: false)
+        #expect(uploads.count == 1)
+
+        let up = try #require(uploads.first)
+        #expect(up.pid == myPid)
+        #expect(up.label == "Launch Film Cut v1")
+        #expect(up.stage == "bunny_encode")
+        #expect(up.pipelineStep == .encode)
+        #expect(up.progress == 35)
+        #expect(up.bunnyStatus == 3)
+        #expect(up.parallelNote == "OneDrive 40%")
+        #expect(up.threadId == "mcp:launch:test-123")
+        #expect(up.startedAt == T3DatabaseReader.parseISODate("2026-12-10T15:55:00Z"))
+    }
+
+    @Test func uploadStallDetectionFlagsFrozenBunnyEncodeAndHeartbeatGap() {
+        let now = Date(timeIntervalSince1970: 1_796_918_800)
+
+        let healthy = UploadActivity(
+            id: "u-ok",
+            label: "Spot v1",
+            pid: 100,
+            stage: "bunny_upload",
+            progress: 55,
+            speedMbps: 82.0,
+            sizeMB: 40,
+            sentMB: 22,
+            startedAt: now.addingTimeInterval(-30),
+            stageStartedAt: now.addingTimeInterval(-20),
+            updatedAt: now.addingTimeInterval(-2),
+            progressChangedAt: now.addingTimeInterval(-3)
+        )
+        #expect(!healthy.isStalled(at: now))
+        #expect(healthy.pipelineStep == .upload)
+        #expect(healthy.summaryDetail(at: now).contains("82 Mbps"))
+        #expect(healthy.summaryDetail(at: now).contains("22/40 MB"))
+
+        let stalledPremium = UploadActivity(
+            id: "u-stuck",
+            label: "Launch Film Cut v1",
+            pid: 101,
+            stage: "bunny_encode",
+            progress: 0,
+            tier: "premium",
+            bunnyStatus: 2,
+            startedAt: now.addingTimeInterval(-660),
+            stageStartedAt: now.addingTimeInterval(-620),
+            updatedAt: now.addingTimeInterval(-5),
+            progressChangedAt: now.addingTimeInterval(-620)
+        )
+        #expect(stalledPremium.isStalled(at: now))
+        let detail = stalledPremium.summaryDetail(at: now)
+        #expect(detail.contains("Premium"))
+        #expect(detail.contains("status 2"))
+        #expect(detail.contains("10m"))
+
+        let stdEarly = UploadActivity(
+            id: "u-std-early",
+            label: "Spot v1",
+            pid: 102,
+            stage: "bunny_encode",
+            progress: 0,
+            tier: "standard",
+            bunnyStatus: 2,
+            startedAt: now.addingTimeInterval(-150),
+            stageStartedAt: now.addingTimeInterval(-120),
+            updatedAt: now.addingTimeInterval(-4),
+            progressChangedAt: now.addingTimeInterval(-120)
+        )
+        #expect(!stdEarly.isStalled(at: now))
+
+        let staleHeartbeat = UploadActivity(
+            id: "u-hb",
+            label: "Spot v1",
+            pid: 103,
+            stage: "bunny_upload",
+            progress: 12,
+            startedAt: now.addingTimeInterval(-110),
+            stageStartedAt: now.addingTimeInterval(-100),
+            updatedAt: now.addingTimeInterval(-95),
+            progressChangedAt: now.addingTimeInterval(-20)
+        )
+        #expect(staleHeartbeat.isStalled(at: now))
+    }
+
+    @Test func legacyUploadActivityJSONDecodesCleanlyAndRemoteMergeSetsEnvironmentId() throws {
+        let legacyJSON = #"{"id":"wrzut-42","label":"Legacy Film","pid":42}"#
+        let decoded = try JSONDecoder().decode(UploadActivity.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.id == "wrzut-42")
+        #expect(decoded.label == "Legacy Film")
+        #expect(decoded.pid == 42)
+        #expect(decoded.stage == nil)
+        #expect(decoded.progress == nil)
+
+        let now = Date(timeIntervalSince1970: 1_796_918_800)
+        let localSnap = DashboardSnapshot(capturedAt: now, environmentId: "env-book")
+        let studioSnap = DashboardSnapshot(
+            capturedAt: now,
+            environmentId: "env-studio",
+            uploads: [
+                UploadActivity(id: "u1", label: "Spot v1", pid: 77, stage: "bunny_encode", progress: 42, threadId: "mcp:t1"),
+            ]
+        )
+        let merged = DashboardSnapshot.merged(local: localSnap, remote: studioSnap, remoteLabel: "Studio")
+        #expect(merged.uploads.count == 1)
+        #expect(merged.uploads[0].environmentId == "env-studio")
+        #expect(merged.uploads[0].threadId == "mcp:t1")
+    }
 }
