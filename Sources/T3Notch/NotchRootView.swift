@@ -1357,6 +1357,7 @@ private struct UploadPipelineStepView: View {
                 }
             }
             .frame(height: 3)
+            .allowsHitTesting(false)
 
             HStack(spacing: 2.5) {
                 Text(step.shortLabel)
@@ -1375,14 +1376,13 @@ private struct UploadPipelineStepView: View {
             }
         }
         .padding(.horizontal, 3)
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 4)
                 .fill(isInteractive && isHovered ? NotchTokens.rowHover : Color.clear)
         )
         .padding(.horizontal, -3)
-        .padding(.vertical, -2)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
 
         if isInteractive {
