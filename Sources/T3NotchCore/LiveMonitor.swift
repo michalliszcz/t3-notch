@@ -17,7 +17,7 @@ public final class SnapshotCollector: Sendable {
         let t3 = t3Reader.readThreads(now: now)
         let resolve = queuesReader.readResolveSnapshot(now: now)
         let gpu = queuesReader.readGPUSnapshot()
-        let uploads = includeUploads ? queuesReader.readActiveUploads() : previousUploads
+        let uploads = queuesReader.readActiveUploads(scanProcesses: includeUploads, previousUploads: previousUploads)
 
         return DashboardSnapshot(
             capturedAt: now,

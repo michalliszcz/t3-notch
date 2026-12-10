@@ -159,6 +159,7 @@ struct NotchDockBarView: View {
     }
 
     private var compactActivityDotColor: Color? {
+        if store.snapshot.uploads.contains(where: { $0.isStalled(at: store.now) }) { return NotchTokens.warningAmber }
         if store.snapshot.resolve.isBusyOrReserved { return NotchTokens.resolveAccent }
         if store.snapshot.gpu.isBusy { return NotchTokens.gpuCyan }
         if !store.snapshot.uploads.isEmpty { return NotchTokens.infoBlue }
@@ -444,17 +445,41 @@ struct NotchDockBarView: View {
                 }
 
                 if upCount > 0 {
+                    let primaryUpload = store.snapshot.uploads.first
+                    let anyStalled = store.snapshot.uploads.contains { $0.isStalled(at: store.now) }
                     HStack(spacing: 3.5) {
                         Circle()
-                            .fill(NotchTokens.infoBlue)
+                            .fill(anyStalled ? NotchTokens.warningAmber : NotchTokens.infoBlue)
                             .frame(width: 6, height: 6)
-                        Text(L10n.pick("Upload", pl: "Wrzut"))
+                        Text(compactUploadChipText(primary: primaryUpload, uploadCount: store.snapshot.uploads.count, stalled: anyStalled))
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(NotchTokens.textSecondary)
+                            .monospacedDigit()
+                            .foregroundStyle(anyStalled ? NotchTokens.warningAmber : NotchTokens.textSecondary)
                     }
                 }
             }
         }
+    }
+
+    private func compactUploadChipText(primary: UploadActivity?, uploadCount: Int, stalled: Bool) -> String {
+        let base = L10n.pick("Upload", pl: "Wrzut")
+        if stalled {
+            let word = L10n.pick("stalled", pl: "stoi")
+            if let pct = primary?.progress {
+                return "\(base) \(pct)% · \(word)"
+            }
+            return "\(base) · \(word)"
+        }
+        if uploadCount > 1 {
+            if let pct = primary?.progress {
+                return "\(base) \(pct)% +\(uploadCount - 1)"
+            }
+            return "\(base) ×\(uploadCount)"
+        }
+        if let pct = primary?.progress {
+            return "\(base) \(pct)%"
+        }
+        return base
     }
 
     private var expandedHeadlineTitle: String {
@@ -586,7 +611,10 @@ struct NotchDrawerCardView: View {
     private func studioResourcesSection(animateIcons: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             resolveRow(animateIcons: animateIcons)
-            gpuAndDeliveryRow(animateIcons: animateIcons)
+            gpuRow()
+            if !store.snapshot.uploads.isEmpty {
+                uploadsSection(animateIcons: animateIcons)
+            }
         }
     }
 
@@ -698,9 +726,8 @@ struct NotchDrawerCardView: View {
     }
 
     @ViewBuilder
-    private func gpuAndDeliveryRow(animateIcons: Bool) -> some View {
+    private func gpuRow() -> some View {
         let gpu = store.snapshot.gpu
-        let uploads = store.snapshot.uploads
 
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle()
@@ -734,20 +761,43 @@ struct NotchDrawerCardView: View {
                     }
                 }
             } else {
-                Text("Wolne")
+                Text(L10n.pick("Free", pl: "Wolne"))
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(NotchTokens.textSecondary)
             }
 
             Spacer(minLength: 4)
+        }
+    }
 
-            if let up = uploads.first {
-                HStack(spacing: 4) {
-                    T3StatusBadgeIcon(kind: .working, size: 11, allowAnimation: animateIcons)
-                    Text(L10n.pick("Upload: \(DashboardSnapshot.compactTitle(up.label, maxLength: 16))", pl: "Wrzut: \(DashboardSnapshot.compactTitle(up.label, maxLength: 16))"))
+    @ViewBuilder
+    private func uploadsSection(animateIcons: Bool) -> some View {
+        let uploads = store.snapshot.uploads
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(Array(uploads.prefix(3).enumerated()), id: \.element.id) { idx, upload in
+                UploadProcessRow(
+                    upload: upload,
+                    showSectionLabel: idx == 0,
+                    now: store.now,
+                    animateIcons: animateIcons,
+                    onOpenThread: upload.threadId.map { tid in
+                        {
+                            let envId = upload.environmentId ?? store.snapshot.environmentId
+                            store.dismissFromOutsideClick()
+                            T3Navigator.openThread(environmentId: envId, threadId: tid)
+                        }
+                    }
+                )
+            }
+            if uploads.count > 3 {
+                HStack(spacing: 8) {
+                    Color.clear.frame(width: 13.5, height: 1)
+                    Color.clear.frame(width: 54, height: 1)
+                    Text(L10n.pick("+\(uploads.count - 3) more uploads", pl: "+\(uploads.count - 3) kolejne wrzuty"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(NotchTokens.infoBlue)
-                        .lineLimit(1)
+                        .monospacedDigit()
+                        .foregroundStyle(NotchTokens.textMuted)
+                    Spacer(minLength: 0)
                 }
             }
         }
@@ -1007,6 +1057,163 @@ struct NotchRootView: View {
 }
 
 // MARK: - Subviews & Button Styles
+
+private struct UploadProcessRow: View {
+    let upload: UploadActivity
+    let showSectionLabel: Bool
+    let now: Date
+    let animateIcons: Bool
+    let onOpenThread: (() -> Void)?
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let stalled = upload.isStalled(at: now)
+        let rowContent = HStack(alignment: .top, spacing: 8) {
+            Group {
+                if stalled {
+                    T3StatusBadgeIcon(kind: .approval, size: 11.5, allowAnimation: false)
+                } else {
+                    T3StatusBadgeIcon(kind: .working, size: 11.5, allowAnimation: animateIcons)
+                }
+            }
+            .frame(width: 13.5, alignment: .center)
+            .padding(.top, 1)
+
+            Group {
+                if showSectionLabel {
+                    Text(L10n.pick("Upload", pl: "Wrzut"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(NotchTokens.textPrimary)
+                } else {
+                    Color.clear.frame(height: 1)
+                }
+            }
+            .frame(width: 54, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(upload.label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(NotchTokens.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if let elapsed = DurationFormatter.short(from: upload.startedAt, now: now) {
+                        Text(elapsed)
+                            .font(.system(size: 11, weight: .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(NotchTokens.textMuted)
+                    }
+
+                    if onOpenThread != nil {
+                        Text(L10n.pick("Thread", pl: "Wątek"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(NotchTokens.infoBlue)
+                    }
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(upload.summaryDetail(at: now))
+                        .font(.system(size: 11, weight: stalled ? .medium : .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(stalled ? NotchTokens.warningAmber : NotchTokens.textSecondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if let pct = upload.progress {
+                        Text("\(pct)%")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(stalled ? NotchTokens.warningAmber : NotchTokens.infoBlue)
+                    }
+                }
+
+                if let activeStep = upload.pipelineStep {
+                    UploadPipelineBar(
+                        activeStep: activeStep,
+                        progress: upload.progress,
+                        stalled: stalled
+                    )
+                    .padding(.top, 1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(onOpenThread != nil && isHovered ? NotchTokens.rowHover : Color.clear)
+        )
+        .padding(.horizontal, -4)
+        .contentShape(Rectangle())
+        .help(upload.tooltipText(at: now))
+
+        if let onOpenThread {
+            Button(action: onOpenThread) {
+                rowContent
+            }
+            .buttonStyle(ImmediatePressButtonStyle())
+            .onHover { isHovered = $0 }
+        } else {
+            rowContent
+        }
+    }
+}
+
+private struct UploadPipelineBar: View {
+    let activeStep: UploadPipelineStep
+    let progress: Int?
+    let stalled: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(UploadPipelineStep.allCases, id: \.rawValue) { step in
+                let isDone = step.rawValue < activeStep.rawValue
+                let isCurrent = step == activeStep
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.09))
+
+                            if isDone {
+                                Capsule()
+                                    .fill(NotchTokens.infoBlue.opacity(0.55))
+                            } else if isCurrent {
+                                let ratio: CGFloat = progress.map { max(0.08, CGFloat($0) / 100.0) } ?? 0.48
+                                Capsule()
+                                    .fill(stalled ? NotchTokens.warningAmber : NotchTokens.infoBlue)
+                                    .frame(width: max(3, geo.size.width * ratio))
+                            }
+                        }
+                    }
+                    .frame(height: 3)
+
+                    Text(step.shortLabel)
+                        .font(.system(size: 9.5, weight: isCurrent ? .semibold : .regular))
+                        .foregroundStyle(stepLabelColor(isDone: isDone, isCurrent: isCurrent))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func stepLabelColor(isDone: Bool, isCurrent: Bool) -> Color {
+        if isCurrent {
+            return stalled ? NotchTokens.warningAmber : NotchTokens.textPrimary
+        }
+        if isDone {
+            return NotchTokens.textSecondary
+        }
+        return NotchTokens.textMuted
+    }
+}
 
 private struct DividerLine: View {
     var body: some View {

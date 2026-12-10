@@ -370,15 +370,372 @@ public struct GPUQueueSnapshot: Sendable, Equatable, Codable {
     }
 }
 
+public enum UploadPipelineStep: Int, Sendable, Equatable, CaseIterable {
+    case prepare = 0
+    case upload = 1
+    case encode = 2
+    case finalize = 3
+
+    public var shortLabel: String {
+        switch self {
+        case .prepare: "QA"
+        case .upload: "Upload"
+        case .encode: "Encode"
+        case .finalize: L10n.pick("Finish", pl: "Finał")
+        }
+    }
+}
+
 public struct UploadActivity: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let label: String
     public let pid: Int32
+    public let parentPid: Int32?
+    public let project: String?
+    public let stage: String?
+    public let detail: String?
+    public let progress: Int?
+    public let speedMbps: Double?
+    public let sizeMB: Int?
+    public let sentMB: Int?
+    public let tier: String?
+    public let bunnyGuid: String?
+    public let bunnyStatus: Int?
+    public let retryNote: String?
+    public let parallelNote: String?
+    public let threadId: String?
+    public let environmentId: String?
+    public let startedAt: Date?
+    public let stageStartedAt: Date?
+    public let updatedAt: Date?
+    public let progressChangedAt: Date?
 
-    public init(id: String, label: String, pid: Int32) {
+    public init(
+        id: String,
+        label: String,
+        pid: Int32,
+        parentPid: Int32? = nil,
+        project: String? = nil,
+        stage: String? = nil,
+        detail: String? = nil,
+        progress: Int? = nil,
+        speedMbps: Double? = nil,
+        sizeMB: Int? = nil,
+        sentMB: Int? = nil,
+        tier: String? = nil,
+        bunnyGuid: String? = nil,
+        bunnyStatus: Int? = nil,
+        retryNote: String? = nil,
+        parallelNote: String? = nil,
+        threadId: String? = nil,
+        environmentId: String? = nil,
+        startedAt: Date? = nil,
+        stageStartedAt: Date? = nil,
+        updatedAt: Date? = nil,
+        progressChangedAt: Date? = nil
+    ) {
         self.id = id
         self.label = label
         self.pid = pid
+        self.parentPid = parentPid
+        self.project = project
+        self.stage = stage
+        self.detail = detail
+        self.progress = progress.map { max(0, min(100, $0)) }
+        self.speedMbps = speedMbps
+        self.sizeMB = sizeMB
+        self.sentMB = sentMB
+        self.tier = tier
+        self.bunnyGuid = bunnyGuid
+        self.bunnyStatus = bunnyStatus
+        self.retryNote = retryNote
+        self.parallelNote = parallelNote
+        self.threadId = threadId
+        self.environmentId = environmentId
+        self.startedAt = startedAt
+        self.stageStartedAt = stageStartedAt
+        self.updatedAt = updatedAt
+        self.progressChangedAt = progressChangedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, pid, parentPid, project, stage, detail, progress
+        case speedMbps, sizeMB, sentMB, tier, bunnyGuid, bunnyStatus
+        case retryNote, parallelNote, threadId, environmentId
+        case startedAt, stageStartedAt, updatedAt, progressChangedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.label = try c.decode(String.self, forKey: .label)
+        self.pid = try c.decode(Int32.self, forKey: .pid)
+        self.parentPid = try c.decodeIfPresent(Int32.self, forKey: .parentPid)
+        self.project = try c.decodeIfPresent(String.self, forKey: .project)
+        self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
+        self.detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        self.progress = try c.decodeIfPresent(Int.self, forKey: .progress).map { max(0, min(100, $0)) }
+        self.speedMbps = try c.decodeIfPresent(Double.self, forKey: .speedMbps)
+        self.sizeMB = try c.decodeIfPresent(Int.self, forKey: .sizeMB)
+        self.sentMB = try c.decodeIfPresent(Int.self, forKey: .sentMB)
+        self.tier = try c.decodeIfPresent(String.self, forKey: .tier)
+        self.bunnyGuid = try c.decodeIfPresent(String.self, forKey: .bunnyGuid)
+        self.bunnyStatus = try c.decodeIfPresent(Int.self, forKey: .bunnyStatus)
+        self.retryNote = try c.decodeIfPresent(String.self, forKey: .retryNote)
+        self.parallelNote = try c.decodeIfPresent(String.self, forKey: .parallelNote)
+        self.threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        self.environmentId = try c.decodeIfPresent(String.self, forKey: .environmentId)
+        self.startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+        self.stageStartedAt = try c.decodeIfPresent(Date.self, forKey: .stageStartedAt)
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        self.progressChangedAt = try c.decodeIfPresent(Date.self, forKey: .progressChangedAt)
+    }
+
+    public func withEnvironmentId(_ envId: String?) -> UploadActivity {
+        UploadActivity(
+            id: id,
+            label: label,
+            pid: pid,
+            parentPid: parentPid,
+            project: project,
+            stage: stage,
+            detail: detail,
+            progress: progress,
+            speedMbps: speedMbps,
+            sizeMB: sizeMB,
+            sentMB: sentMB,
+            tier: tier,
+            bunnyGuid: bunnyGuid,
+            bunnyStatus: bunnyStatus,
+            retryNote: retryNote,
+            parallelNote: parallelNote,
+            threadId: threadId,
+            environmentId: (envId?.isEmpty == false) ? envId : environmentId,
+            startedAt: startedAt,
+            stageStartedAt: stageStartedAt,
+            updatedAt: updatedAt,
+            progressChangedAt: progressChangedAt
+        )
+    }
+
+    public func mergingParent(_ parent: UploadActivity) -> UploadActivity {
+        let mergedParallel: String? = {
+            if let existing = parallelNote, !existing.isEmpty { return existing }
+            if parent.stage == "onedrive" {
+                return parent.progress.map { "OneDrive \($0)%" } ?? "OneDrive"
+            }
+            return nil
+        }()
+        let earlierStart: Date? = {
+            switch (startedAt, parent.startedAt) {
+            case (let a?, let b?): min(a, b)
+            case (let a?, nil): a
+            case (nil, let b?): b
+            case (nil, nil): nil
+            }
+        }()
+        return UploadActivity(
+            id: id,
+            label: label,
+            pid: pid,
+            parentPid: parentPid ?? parent.pid,
+            project: project ?? parent.project,
+            stage: stage,
+            detail: detail,
+            progress: progress,
+            speedMbps: speedMbps,
+            sizeMB: sizeMB,
+            sentMB: sentMB,
+            tier: tier ?? parent.tier,
+            bunnyGuid: bunnyGuid,
+            bunnyStatus: bunnyStatus,
+            retryNote: retryNote,
+            parallelNote: mergedParallel,
+            threadId: threadId ?? parent.threadId,
+            environmentId: environmentId ?? parent.environmentId,
+            startedAt: earlierStart,
+            stageStartedAt: stageStartedAt,
+            updatedAt: updatedAt,
+            progressChangedAt: progressChangedAt
+        )
+    }
+
+    public var pipelineStep: UploadPipelineStep? {
+        guard let stage = stage?.lowercased(), !stage.isEmpty else { return nil }
+        switch stage {
+        case "qa", "transcode_1080p", "preparing":
+            return .prepare
+        case "bunny_upload", "uploading":
+            return .upload
+        case "bunny_encode", "encoding":
+            return .encode
+        case "thumbnail", "admin_attach", "onedrive", "finalizing", "done":
+            return .finalize
+        default:
+            return nil
+        }
+    }
+
+    public var stageLabel: String? {
+        guard let stage = stage?.lowercased(), !stage.isEmpty else { return nil }
+        switch stage {
+        case "qa": return L10n.pick("QA gate", pl: "Bramka QA")
+        case "transcode_1080p": return L10n.pick("1080p transcode", pl: "Transkod 1080p")
+        case "bunny_upload", "uploading": return "Bunny upload"
+        case "bunny_encode", "encoding": return L10n.pick("Bunny encoding", pl: "Bunny encode")
+        case "thumbnail": return L10n.pick("Thumbnail", pl: "Miniatura")
+        case "admin_attach": return L10n.pick("Attaching to admin", pl: "Wpinam w admin")
+        case "onedrive": return "OneDrive"
+        case "batch": return L10n.pick("Batch upload", pl: "Paczka wrzutowa")
+        default: return stage
+        }
+    }
+
+    public var tierLabel: String? {
+        guard let tier = tier?.lowercased(), !tier.isEmpty else { return nil }
+        switch tier {
+        case "premium": return "Premium"
+        case "standard": return "Standard"
+        default: return tier
+        }
+    }
+
+    public var bunnyStatusLabel: String? {
+        guard let bunnyStatus else { return nil }
+        switch bunnyStatus {
+        case 0: return L10n.pick("status 0 (created)", pl: "status 0 (utworzony)")
+        case 1: return L10n.pick("status 1 (uploaded)", pl: "status 1 (przesłany)")
+        case 2: return L10n.pick("status 2 (queued)", pl: "status 2 (kolejka)")
+        case 3: return L10n.pick("status 3 (encoding)", pl: "status 3 (transkod)")
+        case 4: return L10n.pick("status 4 (ready)", pl: "status 4 (gotowy)")
+        case 5: return L10n.pick("status 5 (error)", pl: "status 5 (błąd)")
+        case 6: return L10n.pick("status 6 (failed)", pl: "status 6 (zerwany)")
+        default: return "status \(bunnyStatus)"
+        }
+    }
+
+    public func stallDuration(at now: Date) -> TimeInterval? {
+        if let retryNote, !retryNote.isEmpty {
+            let ref = progressChangedAt ?? stageStartedAt ?? startedAt ?? now
+            return max(0, now.timeIntervalSince(ref))
+        }
+        if let updatedAt, let stage, !stage.isEmpty,
+           stage == "bunny_upload" || stage == "bunny_encode" {
+            let hbGap = now.timeIntervalSince(updatedAt)
+            if hbGap >= 90 {
+                return hbGap
+            }
+        }
+        guard let ref = progressChangedAt ?? stageStartedAt ?? startedAt else { return nil }
+        let elapsed = now.timeIntervalSince(ref)
+        guard elapsed > 0 else { return nil }
+
+        let threshold: TimeInterval
+        switch stage?.lowercased() {
+        case "bunny_encode", "encoding":
+            if tier?.lowercased() == "premium" {
+                threshold = 90
+            } else if (progress ?? 0) == 0 {
+                threshold = 240
+            } else {
+                threshold = 360
+            }
+        case "bunny_upload", "uploading":
+            threshold = 60
+        case "onedrive":
+            threshold = 120
+        case "qa", "transcode_1080p", "thumbnail", "admin_attach":
+            threshold = 300
+        default:
+            threshold = 600
+        }
+        return elapsed >= threshold ? elapsed : nil
+    }
+
+    public func isStalled(at now: Date) -> Bool {
+        if let bunnyStatus, bunnyStatus == 5 || bunnyStatus == 6 {
+            return true
+        }
+        return stallDuration(at: now) != nil
+    }
+
+    public func summaryDetail(at now: Date) -> String {
+        let stalled = isStalled(at: now)
+        let stallDur = stallDuration(at: now)
+        var parts: [String] = []
+
+        if let stageLabel {
+            parts.append(stageLabel)
+        } else if let detail, !detail.isEmpty {
+            parts.append(detail)
+        } else {
+            parts.append(L10n.pick("Active · PID \(pid)", pl: "Aktywny · PID \(pid)"))
+        }
+
+        if let retryNote, !retryNote.isEmpty {
+            parts.append(retryNote)
+            return parts.joined(separator: " · ")
+        }
+
+        switch stage?.lowercased() {
+        case "bunny_upload", "uploading":
+            if let speedMbps, speedMbps >= 0.1 {
+                parts.append(String(format: "%.0f Mbps", speedMbps))
+            }
+            if let sentMB, let sizeMB, sizeMB > 0 {
+                parts.append("\(sentMB)/\(sizeMB) MB")
+            } else if let sizeMB, sizeMB > 0 {
+                parts.append("\(sizeMB) MB")
+            }
+        case "bunny_encode", "encoding":
+            if let tierLabel {
+                parts.append(tierLabel)
+            }
+            if let bunnyStatus, (stalled || (progress ?? 0) == 0) {
+                parts.append("status \(bunnyStatus)")
+            }
+        default:
+            if let detail, !detail.isEmpty, detail != stageLabel {
+                parts.append(detail)
+            } else if let sizeMB, sizeMB > 0 {
+                parts.append("\(sizeMB) MB")
+            }
+        }
+
+        if let parallelNote, !parallelNote.isEmpty {
+            parts.append("+ \(parallelNote)")
+        }
+
+        if stalled, let stallDur, stallDur >= 60 {
+            let mins = Int(stallDur) / 60
+            parts.append(L10n.pick("stalled \(mins)m", pl: "stoi \(mins)m"))
+        } else if stalled {
+            parts.append(L10n.pick("stalled", pl: "stoi"))
+        }
+
+        return parts.joined(separator: " · ")
+    }
+
+    public func tooltipText(at now: Date) -> String {
+        var lines: [String] = [label]
+        if let project, !project.isEmpty {
+            lines.append(L10n.pick("Project: \(project)", pl: "Projekt: \(project)"))
+        }
+        if let stageLabel {
+            let pctPart = progress.map { " (\($0)%)" } ?? ""
+            lines.append(L10n.pick("Stage: \(stageLabel)\(pctPart)", pl: "Etap: \(stageLabel)\(pctPart)"))
+        }
+        if let bunnyStatusLabel {
+            lines.append("Bunny: \(bunnyStatusLabel)")
+        }
+        if let bunnyGuid, !bunnyGuid.isEmpty {
+            lines.append("GUID: \(bunnyGuid)")
+        }
+        if let elapsed = DurationFormatter.short(from: startedAt, now: now) {
+            lines.append(L10n.pick("Elapsed: \(elapsed)", pl: "Czas: \(elapsed)"))
+        }
+        lines.append("PID: \(pid)")
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -657,11 +1014,14 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
             mergedGPU = remoteWithGPU.snapshot.gpu
         }
 
-        var mergedUploads = local.uploads
+        var mergedUploads = local.uploads.map { up in
+            up.environmentId == nil && !local.environmentId.isEmpty ? up.withEnvironmentId(local.environmentId) : up
+        }
         var maxCaptured = local.capturedAt
         var totalCompletedToday = local.completedTodayCount
         for remote in uniqueRemotes {
-            mergedUploads.append(contentsOf: remote.snapshot.uploads)
+            let remEnv = remote.environmentId.isEmpty ? remote.snapshot.environmentId : remote.environmentId
+            mergedUploads.append(contentsOf: remote.snapshot.uploads.map { $0.withEnvironmentId(remEnv) })
             if remote.snapshot.capturedAt > maxCaptured {
                 maxCaptured = remote.snapshot.capturedAt
             }
@@ -715,6 +1075,11 @@ public struct DashboardSnapshot: Sendable, Equatable, Codable {
         }
         if let gpuStart = gpu.activeJob?.startedAt, now.timeIntervalSince(gpuStart) < 60 {
             return true
+        }
+        for u in uploads {
+            if let s = u.startedAt, now.timeIntervalSince(s) < 60 {
+                return true
+            }
         }
         for t in activeThreads {
             if let s = t.startedAt, now.timeIntervalSince(s) < 60 {

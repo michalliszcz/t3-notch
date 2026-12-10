@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.11"
+    static let version = "0.3.12"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -262,6 +262,25 @@ enum CLIEntry {
                 "gpuBusy": snap.gpu.isBusy,
                 "gpuActiveJob": snap.gpu.activeJob?.name ?? "",
                 "uploadsCount": snap.uploads.count,
+                "uploads": snap.uploads.map { u in
+                    [
+                        "id": u.id,
+                        "pid": u.pid,
+                        "label": u.label,
+                        "project": u.project ?? "",
+                        "stage": u.stage ?? "",
+                        "progress": u.progress as Any,
+                        "speedMbps": u.speedMbps as Any,
+                        "sizeMB": u.sizeMB as Any,
+                        "sentMB": u.sentMB as Any,
+                        "tier": u.tier ?? "",
+                        "bunnyGuid": u.bunnyGuid ?? "",
+                        "bunnyStatus": u.bunnyStatus as Any,
+                        "isStalled": u.isStalled(at: snap.capturedAt),
+                        "summary": u.summaryDetail(at: snap.capturedAt),
+                        "threadId": u.threadId ?? "",
+                    ] as [String: Any]
+                },
             ]
             switch snap.glanceMode {
             case .needsYou(let count, let title):
@@ -306,6 +325,8 @@ enum CLIEntry {
             home.appendingPathComponent(".local/state/eksport-dostawa"),
             home.appendingPathComponent(".local/state/gpu-kolejka"),
             home.appendingPathComponent(".local/state/gpu-kolejka/czekaja"),
+            home.appendingPathComponent(".local/state/mp-wrzut"),
+            home.appendingPathComponent(".local/state/mp-wrzut/aktywne"),
         ]
 
         let watcher = DirectoryWatcher(urls: watchedURLs, ensureDirectories: []) {
@@ -531,7 +552,55 @@ enum CLIEntry {
                 waitingTickets: []
             ),
             uploads: [
-                UploadActivity(id: "u1", label: "Brand Promo v3", pid: 1),
+                UploadActivity(
+                    id: "u1",
+                    label: "Brand Promo v3",
+                    pid: 1,
+                    project: "Acme / Brand Promo",
+                    stage: "bunny_upload",
+                    progress: 64,
+                    speedMbps: 84.2,
+                    sizeMB: 42,
+                    sentMB: 27,
+                    tier: "standard",
+                    bunnyGuid: "11111111-2222-3333-4444-555555555555",
+                    threadId: "demo:launch-film",
+                    environmentId: liveSnap.environmentId,
+                    startedAt: now.addingTimeInterval(-38),
+                    stageStartedAt: now.addingTimeInterval(-25),
+                    updatedAt: now.addingTimeInterval(-2),
+                    progressChangedAt: now.addingTimeInterval(-2)
+                ),
+            ]
+        )
+
+        let demoStalledUploadSnap = DashboardSnapshot(
+            capturedAt: now,
+            environmentId: liveSnap.environmentId,
+            activeThreads: Array(demoBusySnap.activeThreads.prefix(2)),
+            recentCompletedThreads: demoCompleted,
+            completedTodayCount: 6,
+            resolve: ResolveQueueSnapshot(state: .free(lastProject: "Acme Launch Film", releasedAt: nil)),
+            gpu: GPUQueueSnapshot(),
+            uploads: [
+                UploadActivity(
+                    id: "u-stalled",
+                    label: "Launch Film Cut v1",
+                    pid: 42001,
+                    project: "Acme / Launch Film",
+                    stage: "bunny_encode",
+                    progress: 0,
+                    sizeMB: 40,
+                    tier: "premium",
+                    bunnyGuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    bunnyStatus: 2,
+                    threadId: "demo:launch-film",
+                    environmentId: liveSnap.environmentId,
+                    startedAt: now.addingTimeInterval(-660),
+                    stageStartedAt: now.addingTimeInterval(-620),
+                    updatedAt: now.addingTimeInterval(-4),
+                    progressChangedAt: now.addingTimeInterval(-620)
+                ),
             ]
         )
 
@@ -547,9 +616,11 @@ enum CLIEntry {
         let mbpGeom = NotchDisplayGeometry(closedHeight: 38.5, hardwareNotchWidth: 220)
 
         savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-busy.png"))
+        savePreview(snapshot: demoStalledUploadSnap, geometry: studioGeom, expanded: false, width: 460, height: 56, to: dir.appendingPathComponent("compact-upload-stalled.png"))
         savePreview(snapshot: demoClearSnap, geometry: studioGeom, expanded: false, width: 320, height: 56, to: dir.appendingPathComponent("compact-clear.png"))
-        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 490, to: dir.appendingPathComponent("expanded-busy.png"))
-        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 460, to: dir.appendingPathComponent("expanded-live.png"))
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 540, to: dir.appendingPathComponent("expanded-busy.png"))
+        savePreview(snapshot: demoStalledUploadSnap, geometry: studioGeom, expanded: true, width: 520, height: 340, to: dir.appendingPathComponent("expanded-upload-stalled.png"))
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, width: 520, height: 540, to: dir.appendingPathComponent("expanded-live.png"))
 
         savePreview(snapshot: demoClearSnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-left-dot.png"))
         savePreview(snapshot: demoBusySnap, geometry: mbpGeom, expanded: false, width: 564, height: 64, to: dir.appendingPathComponent("mbp-compact-working-dot.png"))
@@ -642,8 +713,10 @@ private final class WatchStreamEmitter: @unchecked Sendable {
         let scanUploads = forceUploads || now.timeIntervalSince(lastUploadsAt) >= 6.0
         let next = collector.collect(now: now, includeUploads: scanUploads, previousUploads: cachedUploads)
         if scanUploads {
-            cachedUploads = next.uploads
             lastUploadsAt = now
+        }
+        if cachedUploads != next.uploads {
+            cachedUploads = next.uploads
         }
         if force || lastEmitted == nil || !(lastEmitted?.hasSameVisibleContent(as: next) ?? false) {
             lastEmitted = next
