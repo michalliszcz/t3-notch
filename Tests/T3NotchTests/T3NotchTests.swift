@@ -1217,4 +1217,144 @@ struct T3NotchCoreTests {
         #expect(merged.uploads[0].environmentId == "env-studio")
         #expect(merged.uploads[0].threadId == "mcp:t1")
     }
+
+    @Test func uploadStepActionsResolveFinderBunnySafariAndProjectShowcase() throws {
+        let now = Date(timeIntervalSince1970: 1_796_920_000)
+
+        let encoding = UploadActivity(
+            id: "u-enc",
+            label: "Launch Film v1",
+            pid: 500,
+            project: "Acme / Launch",
+            stage: "bunny_encode",
+            progress: 12,
+            bunnyGuid: "11111111-2222-3333-4444-555555555555",
+            bunnyLibraryId: "100001",
+            bunnyStatus: 3,
+            filePath: "/tmp/Launch_Film_v1.mp4",
+            projectUrl: "https://example.com/project/acme-launch",
+            projectMode: "showcase",
+            startedAt: now.addingTimeInterval(-60)
+        )
+        #expect(!encoding.isCompleted)
+        #expect(encoding.resolvedBunnyURL?.absoluteString == "https://dash.bunny.net/stream/100001/library/overview?vid=11111111-2222-3333-4444-555555555555")
+        #expect(encoding.action(for: .prepare) == .revealFile(path: "/tmp/Launch_Film_v1.mp4"))
+        #expect(encoding.action(for: .prepare, allowLocalReveal: false) == nil)
+        #expect(encoding.action(for: .upload) == .openSafari(url: try #require(encoding.resolvedBunnyURL)))
+        #expect(encoding.action(for: .encode) == .openSafari(url: try #require(encoding.resolvedBunnyURL)))
+        #expect(encoding.action(for: .finalize) == nil)
+
+        let done = UploadActivity(
+            id: "u-done",
+            label: "Launch Film v1",
+            pid: 500,
+            project: "Acme / Launch",
+            stage: "done",
+            progress: 100,
+            bunnyGuid: "11111111-2222-3333-4444-555555555555",
+            bunnyUrl: "https://dash.bunny.net/stream/100001/library/overview?vid=11111111-2222-3333-4444-555555555555",
+            filePath: "/tmp/Launch_Film_v1.mp4",
+            projectUrl: "https://example.com/project/acme-launch",
+            projectMode: "showcase",
+            startedAt: now.addingTimeInterval(-120),
+            completedAt: now.addingTimeInterval(-10)
+        )
+        #expect(done.isCompleted)
+        #expect(!done.isStalled(at: now))
+        #expect(done.isShowcaseProject)
+        #expect(done.destinationLabel == "Showcase")
+        #expect(done.action(for: .prepare) == .revealFile(path: "/tmp/Launch_Film_v1.mp4"))
+        #expect(done.action(for: .encode) == .openSafari(url: try #require(done.resolvedBunnyURL)))
+        #expect(done.action(for: .finalize) == .openSafari(url: URL(string: "https://example.com/project/acme-launch")!))
+
+        // Reject non-HTTP schemes
+        let badScheme = UploadActivity(
+            id: "u-bad",
+            label: "Bad",
+            pid: 501,
+            stage: "done",
+            bunnyUrl: "file:///etc/passwd",
+            projectUrl: "javascript:alert(1)",
+            completedAt: now
+        )
+        #expect(badScheme.resolvedBunnyURL == nil)
+        #expect(badScheme.resolvedProjectURL == nil)
+
+        // Completed uploads must not mark the machine busy or trigger working glanceMode
+        let snap = DashboardSnapshot(capturedAt: now, environmentId: "env-1", uploads: [done])
+        #expect(snap.isCompletelyIdle)
+        #expect(snap.activeUploads.isEmpty)
+        #expect(snap.completedUploads.count == 1)
+        if case .allClear = snap.glanceMode {
+            // expected
+        } else {
+            Issue.record("Expected .allClear when only completed upload is present, got \(snap.glanceMode)")
+        }
+    }
+
+    @Test func completedUploadRetentionDeduplicationDismissAndArgFilePathExtraction() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3notch-done-\(UUID().uuidString)")
+        let activeDir = tmp.appendingPathComponent(".local/state/mp-wrzut/aktywne")
+        try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let now = T3DatabaseReader.parseISODate("2026-12-10T17:00:00Z")!
+
+        // Fresh done (dead PID 999991, completed 2 min ago) + older duplicate of same GUID + expired done (20 min ago)
+        let freshDone: [String: Any] = [
+            "id": "mpa-999991",
+            "pid": 999_991,
+            "label": "Spot v1",
+            "project": "Acme / Spot",
+            "stage": "done",
+            "progress": 100,
+            "bunny_library_id": "100001",
+            "bunny_guid": "guid-shared-1",
+            "file_path": "/tmp/Spot_4K.mp4",
+            "project_url": "https://example.com/project/acme-spot",
+            "project_mode": "delivery",
+            "started_at": "2026-12-10T16:56:00Z",
+            "updated_at": "2026-12-10T16:58:00Z",
+            "completed_at": "2026-12-10T16:58:00Z",
+        ]
+        let dupDone: [String: Any] = [
+            "id": "wrzut-999992",
+            "pid": 999_992,
+            "label": "Spot v1",
+            "stage": "done",
+            "progress": 100,
+            "bunny_guid": "guid-shared-1",
+            "completed_at": "2026-12-10T16:57:30Z",
+        ]
+        let expiredDone: [String: Any] = [
+            "id": "wrzut-999993",
+            "pid": 999_993,
+            "label": "Old Spot v0",
+            "stage": "done",
+            "progress": 100,
+            "bunny_guid": "guid-old-0",
+            "completed_at": "2026-12-10T16:40:00Z",
+        ]
+
+        try JSONSerialization.data(withJSONObject: freshDone).write(to: activeDir.appendingPathComponent("mpa-999991.json"))
+        try JSONSerialization.data(withJSONObject: dupDone).write(to: activeDir.appendingPathComponent("wrzut-999992.json"))
+        try JSONSerialization.data(withJSONObject: expiredDone).write(to: activeDir.appendingPathComponent("wrzut-999993.json"))
+
+        let reader = StudioQueuesReader(homeDir: tmp)
+        let list = reader.readActiveUploads(scanProcesses: false, now: now)
+        #expect(list.count == 1)
+        #expect(list[0].id == "mpa-999991")
+        #expect(list[0].isCompleted)
+        #expect(list[0].filePath == "/tmp/Spot_4K.mp4")
+
+        // Dismiss deletes completed file safely
+        reader.removeCompletedUploadState(id: "mpa-999991")
+        #expect(!FileManager.default.fileExists(atPath: activeDir.appendingPathComponent("mpa-999991.json").path))
+
+        // Arg file path extraction prefers --master over --plik
+        let args = ["python3", "wrzut.py", "--plik", "/tmp/Spot_1080p.mp4", "--master", "/tmp/Spot_4K.mp4", "--standard"]
+        #expect(StudioQueuesReader.extractUploadFilePath(fromArgs: args) == "/tmp/Spot_4K.mp4")
+        let argsPlik = ["python3", "wrzut.py", "--plik=/tmp/Direct.mp4", "--standard"]
+        #expect(StudioQueuesReader.extractUploadFilePath(fromArgs: argsPlik) == "/tmp/Direct.mp4")
+    }
 }

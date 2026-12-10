@@ -211,8 +211,9 @@ public struct StudioQueuesReader: Sendable {
         return GPUQueueSnapshot(activeJob: active, waitingTickets: waiting)
     }
 
-    /// Odczytuje pliki telemetrii aktywnych wrzutów (`~/.local/state/mp-wrzut/aktywne/*.json`), filtrując martwe PID-y.
-    public func readUploadStateFiles() -> [UploadActivity] {
+    /// Odczytuje pliki telemetrii wrzutów (`~/.local/state/mp-wrzut/aktywne/*.json`).
+    /// Dla aktywnych wrzutów filtruje martwe PID-y; dla ukończonych (`stage == "done"`) trzyma wpis przez `completedRetentionSeconds` (15 min), żeby można było kliknąć Finał / projekt.
+    public func readUploadStateFiles(now: Date = Date()) -> [UploadActivity] {
         guard let files = try? FileManager.default.contentsOfDirectory(at: uploadsStateDir, includingPropertiesForKeys: nil) else {
             return []
         }
@@ -220,13 +221,26 @@ public struct StudioQueuesReader: Sendable {
         for file in files where file.pathExtension == "json" && !file.lastPathComponent.hasPrefix(".") {
             guard let d = readJSONDict(at: file) else { continue }
             let pid = (d["pid"] as? NSNumber)?.int32Value ?? 0
-            guard pid > 0, Self.isProcessAlive(pid) else { continue }
-            let id = (d["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "wrzut-\(pid)"
+            let stage = (d["stage"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let completedAt = Self.parseFlexibleDate(d["completed_at"])
+            let updatedAt = Self.parseFlexibleDate(d["updated_at"])
+            let startedAt = Self.parseFlexibleDate(d["started_at"])
+            let isDone = (stage?.lowercased() == "done") || (completedAt != nil)
+
+            if isDone {
+                guard let ref = completedAt ?? updatedAt ?? startedAt,
+                      now.timeIntervalSince(ref) <= UploadActivity.completedRetentionSeconds else {
+                    continue
+                }
+            } else {
+                guard pid > 0, Self.isProcessAlive(pid) else { continue }
+            }
+
+            let id = (d["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? file.deletingPathExtension().lastPathComponent
             let label = (d["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalLabel = (label?.isEmpty == false) ? label! : L10n.pick("Upload", pl: "Wysyłka MPA")
             let parentPid = (d["parent_pid"] as? NSNumber)?.int32Value
             let project = (d["project"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let stage = (d["stage"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let detail = (d["detail"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let progress = (d["progress"] as? NSNumber)?.intValue
             let speedMbps = (d["speed_mbps"] as? NSNumber)?.doubleValue
@@ -234,13 +248,16 @@ public struct StudioQueuesReader: Sendable {
             let sentMB = (d["sent_mb"] as? NSNumber)?.intValue
             let tier = (d["tier"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let bunnyGuid = (d["bunny_guid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let bunnyLibraryId = ((d["bunny_library_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let bunnyUrl = ((d["bunny_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             let bunnyStatus = (d["bunny_status"] as? NSNumber)?.intValue
+            let filePath = ((d["file_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let projectUrl = ((d["project_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let projectMode = ((d["project_mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             let retryNote = (d["retry_note"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let parallelNote = (d["parallel_note"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let threadId = ((d["thread_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            let startedAt = Self.parseFlexibleDate(d["started_at"])
             let stageStartedAt = Self.parseFlexibleDate(d["stage_started_at"])
-            let updatedAt = Self.parseFlexibleDate(d["updated_at"])
             let progressChangedAt = Self.parseFlexibleDate(d["progress_changed_at"])
 
             result.append(UploadActivity(
@@ -257,41 +274,63 @@ public struct StudioQueuesReader: Sendable {
                 sentMB: sentMB,
                 tier: tier,
                 bunnyGuid: bunnyGuid,
+                bunnyLibraryId: bunnyLibraryId,
+                bunnyUrl: bunnyUrl,
                 bunnyStatus: bunnyStatus,
+                filePath: filePath,
+                projectUrl: projectUrl,
+                projectMode: projectMode,
                 retryNote: retryNote,
                 parallelNote: parallelNote,
                 threadId: threadId,
                 startedAt: startedAt,
                 stageStartedAt: stageStartedAt,
                 updatedAt: updatedAt,
-                progressChangedAt: progressChangedAt
+                progressChangedAt: progressChangedAt,
+                completedAt: completedAt
             ))
         }
         return result.sorted { $0.pid < $1.pid }
     }
 
+    /// Usuwa lokalny plik zakończonego wrzutu (`stage == "done"`), gdy użytkownik zamknie wpis krzyżykiem w Notchu.
+    public func removeCompletedUploadState(id: String) {
+        guard !id.isEmpty, !id.contains("/"), !id.contains("\\"), !id.contains("..") else { return }
+        let file = uploadsStateDir.appendingPathComponent("\(id).json")
+        guard let d = readJSONDict(at: file) else { return }
+        let stage = (d["stage"] as? String)?.lowercased()
+        guard stage == "done" || d["completed_at"] != nil else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
+
     /// Łączy żywą telemetrię z `~/.local/state/mp-wrzut/aktywne/*.json` ze skanem procesów (`proc_listallpids` + `KERN_PROCARGS2`).
     /// Gdy `scanProcesses == false` (szybka ścieżka `kqueue`), czyta wyłącznie pliki JSON (~0,05 ms) i zachowuje żywe fallbacki z poprzedniego skanu.
-    public func readActiveUploads(scanProcesses: Bool = true, previousUploads: [UploadActivity] = []) -> [UploadActivity] {
-        let stateList = readUploadStateFiles()
-        var byPid: [Int32: UploadActivity] = [:]
+    public func readActiveUploads(scanProcesses: Bool = true, previousUploads: [UploadActivity] = [], now: Date = Date()) -> [UploadActivity] {
+        let stateList = readUploadStateFiles(now: now)
+        var activeByPid: [Int32: UploadActivity] = [:]
+        var completedItems: [UploadActivity] = []
         var isPythonChildByPid: [Int32: Bool] = [:]
 
         for item in stateList {
-            byPid[item.pid] = item
+            if item.isCompleted {
+                completedItems.append(item)
+            } else {
+                activeByPid[item.pid] = item
+            }
         }
 
         if scanProcesses {
             let procList = scanActiveUploadProcesses()
             for candidate in procList {
                 isPythonChildByPid[candidate.pid] = candidate.isPythonChild
-                if let existing = byPid[candidate.pid] {
-                    if existing.parentPid == nil && candidate.ppid > 0 {
-                        byPid[candidate.pid] = UploadActivity(
+                let argFilePath = Self.extractUploadFilePath(fromArgs: candidate.args)
+                if let existing = activeByPid[candidate.pid] {
+                    if (existing.parentPid == nil && candidate.ppid > 0) || (existing.filePath == nil && argFilePath != nil) {
+                        activeByPid[candidate.pid] = UploadActivity(
                             id: existing.id,
                             label: existing.label,
                             pid: existing.pid,
-                            parentPid: candidate.ppid,
+                            parentPid: existing.parentPid ?? (candidate.ppid > 0 ? candidate.ppid : nil),
                             project: existing.project,
                             stage: existing.stage,
                             detail: existing.detail,
@@ -301,7 +340,12 @@ public struct StudioQueuesReader: Sendable {
                             sentMB: existing.sentMB,
                             tier: existing.tier,
                             bunnyGuid: existing.bunnyGuid,
+                            bunnyLibraryId: existing.bunnyLibraryId,
+                            bunnyUrl: existing.bunnyUrl,
                             bunnyStatus: existing.bunnyStatus,
+                            filePath: existing.filePath ?? argFilePath,
+                            projectUrl: existing.projectUrl,
+                            projectMode: existing.projectMode,
                             retryNote: existing.retryNote,
                             parallelNote: existing.parallelNote,
                             threadId: existing.threadId,
@@ -309,41 +353,41 @@ public struct StudioQueuesReader: Sendable {
                             startedAt: existing.startedAt ?? candidate.startedAt,
                             stageStartedAt: existing.stageStartedAt,
                             updatedAt: existing.updatedAt,
-                            progressChangedAt: existing.progressChangedAt
+                            progressChangedAt: existing.progressChangedAt,
+                            completedAt: existing.completedAt
                         )
                     }
                 } else {
-                    byPid[candidate.pid] = UploadActivity(
+                    activeByPid[candidate.pid] = UploadActivity(
                         id: "wrzut-\(candidate.pid)",
                         label: Self.extractUploadLabel(fromArgs: candidate.args),
                         pid: candidate.pid,
                         parentPid: candidate.ppid > 0 ? candidate.ppid : nil,
+                        filePath: argFilePath,
                         startedAt: candidate.startedAt
                     )
                 }
             }
         } else {
-            for prev in previousUploads where byPid[prev.pid] == nil && prev.stage == nil && Self.isProcessAlive(prev.pid) {
-                byPid[prev.pid] = prev
+            for prev in previousUploads where !prev.isCompleted && activeByPid[prev.pid] == nil && prev.stage == nil && Self.isProcessAlive(prev.pid) {
+                activeByPid[prev.pid] = prev
             }
         }
 
-        guard !byPid.isEmpty else { return [] }
-
-        // Deduplikacja rodzic (`mpa wrzut`) + dziecko (`wrzut.py`):
+        // Deduplikacja aktywny rodzic (`mpa wrzut`) + aktywne dziecko (`wrzut.py`):
         // jeśli dziecko wskazuje na obecnego rodzica, scalamy równoległy stan (np. OneDrive w tle) i ukrywamy duplikat wrappera.
         var parentPidsToHide = Set<Int32>()
-        for (pid, item) in byPid {
-            if let ppid = item.parentPid, ppid > 0, let parent = byPid[ppid], ppid != pid {
+        for (pid, item) in activeByPid {
+            if let ppid = item.parentPid, ppid > 0, let parent = activeByPid[ppid], ppid != pid {
                 let isChild = isPythonChildByPid[pid] ?? (parent.stage != nil || item.bunnyGuid != nil || item.stage == "bunny_upload" || item.stage == "bunny_encode" || item.stage == "qa" || item.stage == "thumbnail" || item.stage == "admin_attach")
                 if isChild {
-                    byPid[pid] = item.mergingParent(parent)
+                    activeByPid[pid] = item.mergingParent(parent)
                     parentPidsToHide.insert(ppid)
                 }
             }
         }
 
-        return byPid.values
+        let activeSorted = activeByPid.values
             .filter { !parentPidsToHide.contains($0.pid) }
             .sorted { lhs, rhs in
                 if let a = lhs.startedAt, let b = rhs.startedAt, a != b {
@@ -351,6 +395,26 @@ public struct StudioQueuesReader: Sendable {
                 }
                 return lhs.pid < rhs.pid
             }
+
+        // Deduplikacja ukończonych: ukryj gotowy wpis jeśli nadal trwa aktywny o tym samym GUID, i zostaw najświeższy per GUID.
+        let activeGuids = Set(activeSorted.compactMap(\.bunnyGuid).filter { !$0.isEmpty })
+        let sortedCompleted = completedItems.sorted { lhs, rhs in
+            let a = lhs.completedAt ?? lhs.updatedAt ?? .distantPast
+            let b = rhs.completedAt ?? rhs.updatedAt ?? .distantPast
+            if a != b { return a > b }
+            return lhs.id < rhs.id
+        }
+        var seenDoneGuids = Set<String>()
+        var dedupCompleted: [UploadActivity] = []
+        for item in sortedCompleted {
+            if let guid = item.bunnyGuid, !guid.isEmpty {
+                if activeGuids.contains(guid) { continue }
+                if !seenDoneGuids.insert(guid).inserted { continue }
+            }
+            dedupCompleted.append(item)
+        }
+
+        return activeSorted + dedupCompleted
     }
 
     private struct ProcessUploadCandidate {
@@ -453,6 +517,33 @@ public struct StudioQueuesReader: Sendable {
             offset += 1 // pojedynczy NUL między argv[i]
         }
         return args.isEmpty ? nil : args
+    }
+
+    /// Wyciąga ścieżkę pliku wideo z `argv` procesu (`--master` ma pierwszeństwo nad `--plik`).
+    public static func extractUploadFilePath(fromArgs args: [String]) -> String? {
+        func extractFlag(_ name: String) -> String? {
+            for (idx, arg) in args.enumerated() {
+                if arg == name, idx + 1 < args.count {
+                    let val = args[idx + 1].trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t\r\n"))
+                    if !val.isEmpty { return (val as NSString).expandingTildeInPath }
+                } else if arg.hasPrefix(name + "=") {
+                    let val = String(arg.dropFirst(name.count + 1)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t\r\n"))
+                    if !val.isEmpty { return (val as NSString).expandingTildeInPath }
+                }
+            }
+            return nil
+        }
+        if let master = extractFlag("--master") { return master }
+        if let plik = extractFlag("--plik") { return plik }
+        for arg in args {
+            let clean = arg.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            let lower = clean.lowercased()
+            if (clean.hasPrefix("/") || clean.hasPrefix("~")),
+               (lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".mxf") || lower.hasSuffix(".m4v") || lower.hasSuffix(".webm")) {
+                return (clean as NSString).expandingTildeInPath
+            }
+        }
+        return nil
     }
 
     /// Czyta pełną etykietę z tablicy `argv` (`KERN_PROCARGS2`), nie ucinając spacji po `--label`.
