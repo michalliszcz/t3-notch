@@ -55,6 +55,8 @@ enum T3Navigator {
         let expanded = (path as NSString).expandingTildeInPath
         guard !expanded.isEmpty, FileManager.default.fileExists(atPath: expanded) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expanded)])
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+            .first?.activate(options: [.activateAllWindows])
     }
 
     static func openInSafari(_ url: URL) {
@@ -66,7 +68,11 @@ enum T3Navigator {
                 ? URL(fileURLWithPath: "/Applications/Safari.app")
                 : nil)
         if let safariURL {
-            NSWorkspace.shared.open([url], withApplicationAt: safariURL, configuration: config, completionHandler: nil)
+            NSWorkspace.shared.open([url], withApplicationAt: safariURL, configuration: config) { app, _ in
+                Task { @MainActor in
+                    app?.activate(options: [.activateAllWindows])
+                }
+            }
         } else {
             NSWorkspace.shared.open(url, configuration: config, completionHandler: nil)
         }

@@ -1357,4 +1357,46 @@ struct T3NotchCoreTests {
         let argsPlik = ["python3", "wrzut.py", "--plik=/tmp/Direct.mp4", "--standard"]
         #expect(StudioQueuesReader.extractUploadFilePath(fromArgs: argsPlik) == "/tmp/Direct.mp4")
     }
+
+    @Test func kqueueFastRefreshPreservesArgFilePathAndAppliesDefaultBunnyLibraryId() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3notch-kqueue-fp-\(UUID().uuidString)")
+        let activeDir = tmp.appendingPathComponent(".local/state/mp-wrzut/aktywne")
+        try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let myPid = getpid()
+        let legacyState: [String: Any] = [
+            "id": "wrzut-\(myPid)",
+            "pid": myPid,
+            "label": "Legacy Running Spot v1",
+            "stage": "bunny_encode",
+            "progress": 0,
+            "bunny_guid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "bunny_status": 2,
+            "started_at": "2026-12-10T16:27:14Z",
+            "updated_at": "2026-12-10T16:40:00Z",
+        ]
+        try JSONSerialization.data(withJSONObject: legacyState).write(to: activeDir.appendingPathComponent("wrzut-\(myPid).json"))
+
+        let reader = StudioQueuesReader(homeDir: tmp, defaultBunnyLibraryId: "100001")
+        let prev = UploadActivity(
+            id: "wrzut-\(myPid)",
+            label: "Legacy Running Spot v1",
+            pid: myPid,
+            parentPid: 123,
+            stage: "bunny_encode",
+            filePath: "/tmp/Legacy_Spot_v1.mp4"
+        )
+
+        // Fast kqueue refresh (scanProcesses: false) MUST NOT wipe filePath/parentPid learned from prior process scan
+        let refreshed = reader.readActiveUploads(scanProcesses: false, previousUploads: [prev])
+        #expect(refreshed.count == 1)
+        let item = try #require(refreshed.first)
+        #expect(item.filePath == "/tmp/Legacy_Spot_v1.mp4")
+        #expect(item.parentPid == 123)
+        #expect(item.bunnyLibraryId == "100001")
+        #expect(item.resolvedBunnyURL?.absoluteString == "https://dash.bunny.net/stream/100001/library/overview?vid=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        #expect(item.action(for: .prepare) == .revealFile(path: "/tmp/Legacy_Spot_v1.mp4"))
+        #expect(item.action(for: .encode) == .openSafari(url: URL(string: "https://dash.bunny.net/stream/100001/library/overview?vid=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!))
+    }
 }

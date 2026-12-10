@@ -8,14 +8,29 @@ public struct StudioQueuesReader: Sendable {
     public let eksportDir: URL
     public let gpuQueueDir: URL
     public let uploadsStateDir: URL
+    public let defaultBunnyLibraryId: String?
 
-    public init(homeDir: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    public init(
+        homeDir: URL = FileManager.default.homeDirectoryForCurrentUser,
+        defaultBunnyLibraryId: String? = StudioQueuesReader.configuredDefaultBunnyLibraryId()
+    ) {
         self.homeDir = homeDir
         self.resolveLockURL = homeDir.appendingPathComponent(".resolve-lock")
         self.resolveQueueDir = homeDir.appendingPathComponent(".local/state/resolve-kolejka")
         self.eksportDir = homeDir.appendingPathComponent(".local/state/eksport-dostawa")
         self.gpuQueueDir = homeDir.appendingPathComponent(".local/state/gpu-kolejka")
         self.uploadsStateDir = homeDir.appendingPathComponent(".local/state/mp-wrzut/aktywne")
+        let trimmedLib = defaultBunnyLibraryId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultBunnyLibraryId = (trimmedLib?.isEmpty == false) ? trimmedLib : nil
+    }
+
+    public static func configuredDefaultBunnyLibraryId() -> String? {
+        guard let raw = UserDefaults.standard.string(forKey: "t3notch.defaultBunnyLibraryId")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     public var hasConfiguredLocalQueues: Bool {
@@ -248,7 +263,8 @@ public struct StudioQueuesReader: Sendable {
             let sentMB = (d["sent_mb"] as? NSNumber)?.intValue
             let tier = (d["tier"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let bunnyGuid = (d["bunny_guid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let bunnyLibraryId = ((d["bunny_library_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let rawBunnyLibraryId = ((d["bunny_library_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let bunnyLibraryId = rawBunnyLibraryId ?? (bunnyGuid != nil ? defaultBunnyLibraryId : nil)
             let bunnyUrl = ((d["bunny_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             let bunnyStatus = (d["bunny_status"] as? NSNumber)?.intValue
             let filePath = ((d["file_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
@@ -369,8 +385,46 @@ public struct StudioQueuesReader: Sendable {
                 }
             }
         } else {
-            for prev in previousUploads where !prev.isCompleted && activeByPid[prev.pid] == nil && prev.stage == nil && Self.isProcessAlive(prev.pid) {
-                activeByPid[prev.pid] = prev
+            for prev in previousUploads where !prev.isCompleted {
+                if let cur = activeByPid[prev.pid] {
+                    if (cur.filePath == nil && prev.filePath != nil)
+                        || (cur.parentPid == nil && prev.parentPid != nil)
+                        || (cur.bunnyLibraryId == nil && prev.bunnyLibraryId != nil)
+                        || (cur.startedAt == nil && prev.startedAt != nil) {
+                        activeByPid[prev.pid] = UploadActivity(
+                            id: cur.id,
+                            label: cur.label,
+                            pid: cur.pid,
+                            parentPid: cur.parentPid ?? prev.parentPid,
+                            project: cur.project,
+                            stage: cur.stage,
+                            detail: cur.detail,
+                            progress: cur.progress,
+                            speedMbps: cur.speedMbps,
+                            sizeMB: cur.sizeMB,
+                            sentMB: cur.sentMB,
+                            tier: cur.tier,
+                            bunnyGuid: cur.bunnyGuid,
+                            bunnyLibraryId: cur.bunnyLibraryId ?? prev.bunnyLibraryId,
+                            bunnyUrl: cur.bunnyUrl,
+                            bunnyStatus: cur.bunnyStatus,
+                            filePath: cur.filePath ?? prev.filePath,
+                            projectUrl: cur.projectUrl,
+                            projectMode: cur.projectMode,
+                            retryNote: cur.retryNote,
+                            parallelNote: cur.parallelNote,
+                            threadId: cur.threadId,
+                            environmentId: cur.environmentId,
+                            startedAt: cur.startedAt ?? prev.startedAt,
+                            stageStartedAt: cur.stageStartedAt,
+                            updatedAt: cur.updatedAt,
+                            progressChangedAt: cur.progressChangedAt,
+                            completedAt: cur.completedAt
+                        )
+                    }
+                } else if prev.stage == nil && Self.isProcessAlive(prev.pid) {
+                    activeByPid[prev.pid] = prev
+                }
             }
         }
 
