@@ -1095,6 +1095,30 @@ public final class T3DesktopCacheReader: Sendable {
         var completedTodayIds = Set<String>()
         let startOfToday = Calendar.current.startOfDay(for: now)
 
+        // Pass 1: collect pending approval/user-only input requests from active subagent child threads
+        var subagentRequestsByParent: [String: String] = [:]
+        for t in rawThreads {
+            if let deleted = t["deletedAt"] as? String, !deleted.isEmpty { continue }
+            if let archived = t["archivedAt"] as? String, !archived.isEmpty { continue }
+            guard let lineage = t["lineage"] as? [String: Any],
+                  let parent = lineage["parentThreadId"] as? String, !parent.isEmpty else {
+                continue
+            }
+            let rel = lineage["relationshipToParent"] as? String
+            guard rel == nil || rel == "subagent" else { continue }
+            guard let actStatus = t["activityRunStatus"] as? String, !actStatus.isEmpty else { continue }
+            guard let req = t["pendingRuntimeRequest"] as? [String: Any],
+                  let kind = req["kind"] as? String, !kind.isEmpty, kind != "auth_refresh" else {
+                continue
+            }
+            if kind == "user_input", (req["userOnly"] as? Bool) != true {
+                continue
+            }
+            if subagentRequestsByParent[parent] == nil || (subagentRequestsByParent[parent] == "user_input" && kind != "user_input") {
+                subagentRequestsByParent[parent] = kind
+            }
+        }
+
         // Sort newest updatedAt first to mirror T3DatabaseReader order and dedup semantics
         let sortedThreads = rawThreads.sorted { lhs, rhs in
             let l = (lhs["updatedAt"] as? String) ?? ""
@@ -1128,12 +1152,15 @@ public final class T3DesktopCacheReader: Sendable {
             let stopRequested = (t["latestRunStopRequested"] as? Bool) ?? false
 
             let openReqKind: String? = {
-                guard let req = t["pendingRuntimeRequest"] as? [String: Any] else { return nil }
-                return req["kind"] as? String
+                if let req = t["pendingRuntimeRequest"] as? [String: Any],
+                   let kind = req["kind"] as? String, !kind.isEmpty, kind != "auth_refresh" {
+                    return kind
+                }
+                return subagentRequestsByParent[threadId]
             }()
 
-            let bgTasks = Self.extractBackgroundTasks(from: t["pendingBackgroundTasks"])
-            let awaitedBgTasks = bgTasks.filter(\.awaited)
+            let latestRunBackgroundWake = (t["latestRunBackgroundWake"] as? Bool) ?? false
+            let blockedOnThreadWait = (t["blockedOnThreadWait"] as? Bool) ?? false
 
             let activityStatus = t["activityRunStatus"] as? String
             let threadStatus = t["status"] as? String
@@ -1143,12 +1170,26 @@ public final class T3DesktopCacheReader: Sendable {
                 return nil
             }()
 
+            let isRunActivelyExecuting = effectiveRunStatus == "preparing" || effectiveRunStatus == "starting" || effectiveRunStatus == "running" || effectiveRunStatus == "queued"
+            let bgTasks: [T3DatabaseReader.BackgroundTaskInfo] = isRunActivelyExecuting
+                ? []
+                : T3DatabaseReader.mergeBackgroundTasks(
+                    providerTasks: T3DatabaseReader.extractBackgroundTasks(
+                        from: t["pendingBackgroundTasks"],
+                        latestRunBackgroundWake: latestRunBackgroundWake
+                    ),
+                    turnItemTasks: [],
+                    pullRequestWatchTasks: T3DatabaseReader.extractPullRequestWatchTasks(from: t["pullRequests"])
+                )
+            let holdingBgTasks = bgTasks.filter(\.holdsCompletion)
+
             guard let badge = T3DatabaseReader.resolveBadge(
                 runStatus: effectiveRunStatus,
                 openRequestKind: openReqKind,
-                hasAwaitedBackgroundTasks: !awaitedBgTasks.isEmpty,
+                hasAwaitedBackgroundTasks: !holdingBgTasks.isEmpty,
                 isSettled: isSettled,
-                stopRequested: stopRequested
+                stopRequested: stopRequested,
+                blockedOnThreadWait: blockedOnThreadWait
             ) else {
                 continue
             }
@@ -1182,7 +1223,7 @@ public final class T3DesktopCacheReader: Sendable {
             }()
 
             var detail: String? = nil
-            if let firstBg = awaitedBgTasks.first ?? bgTasks.first {
+            if let firstBg = holdingBgTasks.first ?? bgTasks.first {
                 detail = firstBg.description
             } else if badge == .approval {
                 detail = L10n.pick("Waiting for approval in T3 Code", pl: "Czeka na zatwierdzenie akcji w T3 Code")
@@ -1210,7 +1251,7 @@ public final class T3DesktopCacheReader: Sendable {
                 startedAt: badge.isActivelyRunning ? (runStartedAt ?? updatedAt) : runCompletedAt,
                 updatedAt: updatedAt,
                 activeDetail: detail,
-                backgroundTaskCount: awaitedBgTasks.count,
+                backgroundTaskCount: holdingBgTasks.count,
                 isSettled: isSettled,
                 hasActiveGoal: hasActiveGoal,
                 projectMonogram: projectMonogram
@@ -1242,22 +1283,6 @@ public final class T3DesktopCacheReader: Sendable {
             completedTodayCount: completedTodayIds.count
         )
         return (snapshot, firstProjectTitle)
-    }
-
-    private struct BackgroundTaskItem {
-        let description: String
-        let awaited: Bool
-    }
-
-    private static func extractBackgroundTasks(from raw: Any?) -> [BackgroundTaskItem] {
-        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
-        return list.map { item in
-            let desc = (item["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cmd = (item["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = (desc?.isEmpty == false ? desc : cmd) ?? L10n.pick("Background task", pl: "Zadanie w tle")
-            let awaited = (item["awaited"] as? Bool) ?? true
-            return BackgroundTaskItem(description: label, awaited: awaited)
-        }
     }
 
     // MARK: - Low-level helpers

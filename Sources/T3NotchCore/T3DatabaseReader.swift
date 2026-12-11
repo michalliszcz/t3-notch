@@ -51,6 +51,7 @@ public final class T3DatabaseReader: Sendable {
             let projectMonograms = loadedProjects.monograms
             let fallbackEnvMonogram = loadedProjects.fallbackEnvironmentMonogram
             let pendingRequests = Self.loadOpenRuntimeRequests(db: db)
+            let pendingTurnBgTasks = Self.loadPendingBackgroundTurnItems(db: db)
 
             let sql = """
             SELECT
@@ -72,7 +73,8 @@ public final class T3DatabaseReader: Sendable {
                 COALESCE(json_extract(r.payload_json, '$.startedAt'), r.requested_at),
                 r.completed_at,
                 json_extract(pt.payload_json, '$.pendingBackgroundTasks'),
-                json_extract(pt.payload_json, '$.goal.status')
+                json_extract(pt.payload_json, '$.goal.status'),
+                json_extract(t.payload_json, '$.pullRequests')
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs r
                 ON r.run_id = (
@@ -139,17 +141,39 @@ public final class T3DatabaseReader: Sendable {
                 let runCompletedIso = Self.columnString(stmt, 13)
                 let bgTasksJSON = Self.columnString(stmt, 14)
                 let hasActiveGoal = Self.columnString(stmt, 15) == "active"
+                let pullRequestsJSON = Self.columnString(stmt, 16)
 
-                let bgTasks = Self.extractBackgroundTasksFromArrayJSON(bgTasksJSON)
-                let awaitedBgTasks = bgTasks.filter { $0.awaited }
+                let isRunActivelyExecuting = runStatus == "preparing" || runStatus == "starting" || runStatus == "running" || runStatus == "queued"
+                let bgTasks: [BackgroundTaskInfo]
+                if isRunActivelyExecuting {
+                    bgTasks = []
+                } else if runStatus == nil || runStatus == "rolled_back" {
+                    bgTasks = Self.extractPullRequestWatchTasks(fromArrayJSON: pullRequestsJSON)
+                } else {
+                    bgTasks = Self.mergeBackgroundTasks(
+                        providerTasks: Self.extractBackgroundTasksFromArrayJSON(bgTasksJSON),
+                        turnItemTasks: pendingTurnBgTasks[threadId] ?? [],
+                        pullRequestWatchTasks: Self.extractPullRequestWatchTasks(fromArrayJSON: pullRequestsJSON)
+                    )
+                }
+                let holdingBgTasks = bgTasks.filter(\.holdsCompletion)
+
+                let activeRunState: ActiveRunTurnState = {
+                    if runStatus == "running" || runStatus == "preparing" || runStatus == "starting" || runStatus == "queued",
+                       let runId, !runId.isEmpty {
+                        return Self.loadActiveRunTurnState(db: db, runId: runId, checkThreadWait: runStatus == "running")
+                    }
+                    return ActiveRunTurnState(detail: nil, blockedOnThreadWait: false)
+                }()
 
                 let openReqKind = pendingRequests[threadId]
                 guard let badge = Self.resolveBadge(
                     runStatus: runStatus,
                     openRequestKind: openReqKind,
-                    hasAwaitedBackgroundTasks: !awaitedBgTasks.isEmpty,
+                    hasAwaitedBackgroundTasks: !holdingBgTasks.isEmpty,
                     isSettled: isSettled,
-                    stopRequested: stopRequested
+                    stopRequested: stopRequested,
+                    blockedOnThreadWait: activeRunState.blockedOnThreadWait
                 ) else {
                     continue
                 }
@@ -179,10 +203,10 @@ public final class T3DatabaseReader: Sendable {
                 let runStartedAt = Self.parseISODate(runStartedIso)
 
                 var detail: String? = nil
-                if let firstBg = awaitedBgTasks.first ?? bgTasks.first {
+                if let firstBg = holdingBgTasks.first ?? bgTasks.first {
                     detail = firstBg.description
-                } else if (badge == .working || badge == .preparing), let runId, !runId.isEmpty {
-                    detail = Self.loadLatestActiveTurnDetail(db: db, runId: runId)
+                } else if badge == .working || badge == .preparing || (badge == .waiting && activeRunState.blockedOnThreadWait) {
+                    detail = activeRunState.detail
                 } else if badge == .approval {
                     detail = L10n.pick("Waiting for approval in T3 Code", pl: "Czeka na zatwierdzenie akcji w T3 Code")
                 } else if badge == .input {
@@ -204,7 +228,7 @@ public final class T3DatabaseReader: Sendable {
                     startedAt: badge.isActivelyRunning ? (runStartedAt ?? updatedAt) : runCompletedAt,
                     updatedAt: updatedAt,
                     activeDetail: detail,
-                    backgroundTaskCount: awaitedBgTasks.count,
+                    backgroundTaskCount: holdingBgTasks.count,
                     isSettled: isSettled,
                     hasActiveGoal: hasActiveGoal,
                     projectMonogram: projectMonogram
@@ -240,17 +264,20 @@ public final class T3DatabaseReader: Sendable {
         openRequestKind: String?,
         hasAwaitedBackgroundTasks: Bool,
         isSettled: Bool,
-        stopRequested: Bool
+        stopRequested: Bool,
+        blockedOnThreadWait: Bool = false
     ) -> ThreadBadgeKind? {
         if let kind = openRequestKind, kind != "auth_refresh" {
             return kind == "user_input" ? .input : .approval
         }
-        guard let status = runStatus else { return nil }
+        guard let status = runStatus else {
+            return hasAwaitedBackgroundTasks ? .waiting : nil
+        }
         switch status {
         case "preparing", "starting", "queued":
             return .preparing
         case "running":
-            return .working
+            return blockedOnThreadWait ? .waiting : .working
         case "waiting":
             return .waiting
         case "completed", "interrupted":
@@ -263,41 +290,115 @@ public final class T3DatabaseReader: Sendable {
             return .done
         case "failed":
             return isSettled ? .done : .failed
+        case "idle", "rolled_back":
+            return hasAwaitedBackgroundTasks ? .waiting : nil
         default:
-            return nil
+            return hasAwaitedBackgroundTasks ? .waiting : nil
         }
     }
 
+    public static func backgroundTaskHoldsCompletion(
+        kind: String?,
+        awaited: Bool?,
+        taskId: String? = nil,
+        latestRunBackgroundWake: Bool = false
+    ) -> Bool {
+        if awaited == true { return true }
+        switch kind {
+        case "subagent", "background_task":
+            return true
+        case "monitor":
+            if latestRunBackgroundWake {
+                let isPRWatch = taskId?.hasPrefix("pull-request-watch:") ?? false
+                return !isPRWatch
+            }
+            return false
+        case "command":
+            return false
+        default:
+            return awaited ?? true
+        }
+    }
+
+    private struct ActiveRunTurnState {
+        let detail: String?
+        let blockedOnThreadWait: Bool
+    }
+
+    private static let activeWorkTurnItemTypes: Set<String> = [
+        "command_execution", "dynamic_tool", "subagent",
+        "file_change", "file_search", "web_search", "compaction",
+    ]
+
     /// Używa indeksu `orchestration_v2_projection_turn_items_run_ordinal_idx (run_id, ordinal)` - ~0,015 ms zamiast 65 ms skanu tabeli!
-    private static func loadLatestActiveTurnDetail(db: OpaquePointer, runId: String) -> String? {
+    private static func loadActiveRunTurnState(db: OpaquePointer, runId: String, checkThreadWait: Bool) -> ActiveRunTurnState {
         let sql = """
         SELECT type, status, payload_json
         FROM orchestration_v2_projection_turn_items
         WHERE run_id = ?
         ORDER BY ordinal DESC
-        LIMIT 8;
+        LIMIT 16;
         """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return ActiveRunTurnState(detail: nil, blockedOnThreadWait: false)
+        }
         defer { sqlite3_finalize(stmt) }
 
         sqlite3_bind_text(stmt, 1, (runId as NSString).utf8String, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
 
+        var detail: String? = nil
+        var sawThreadWaitWork = false
+        var sawNonThreadWaitWork = false
+
         while sqlite3_step(stmt) == SQLITE_ROW {
             let itemType = columnString(stmt, 0) ?? ""
             let status = columnString(stmt, 1) ?? ""
-            guard status == "in_progress" || status == "running" || status == "started" else { continue }
+            let isDetailActive = status == "in_progress" || status == "running" || status == "started" || status == "waiting"
+            let isWaitCheckActive = status == "running" || status == "waiting"
+            guard isDetailActive || isWaitCheckActive else { continue }
+
             let payload = parseJSONDict(columnString(stmt, 2))
-            if let cmd = payload["input"] as? String, !cmd.isEmpty {
-                let firstLine = cmd.components(separatedBy: .newlines).first ?? cmd
-                return String(firstLine.trimmingCharacters(in: .whitespaces).prefix(56))
-            } else if let rawTitle = payload["title"] as? String, !rawTitle.isEmpty {
-                return localizeTurnTitle(rawTitle)
-            } else if itemType == "subagent" {
-                return "Podagent pracuje"
+
+            if checkThreadWait && isWaitCheckActive && activeWorkTurnItemTypes.contains(itemType) {
+                let isAppOwnedSubagent = itemType == "subagent" && (payload["origin"] as? String) == "app_owned"
+                if !isAppOwnedSubagent {
+                    if itemType == "dynamic_tool", isThreadWaitDynamicTool(payload: payload) {
+                        sawThreadWaitWork = true
+                    } else {
+                        sawNonThreadWaitWork = true
+                    }
+                }
+            }
+
+            if detail == nil && isDetailActive {
+                if let cmd = payload["input"] as? String, !cmd.isEmpty {
+                    let firstLine = cmd.components(separatedBy: .newlines).first ?? cmd
+                    detail = String(firstLine.trimmingCharacters(in: .whitespaces).prefix(56))
+                } else if let rawTitle = payload["title"] as? String, !rawTitle.isEmpty {
+                    detail = localizeTurnTitle(rawTitle)
+                } else if itemType == "subagent" {
+                    detail = L10n.pick("Subagent working", pl: "Podagent pracuje")
+                }
             }
         }
-        return nil
+
+        let blocked = checkThreadWait && sawThreadWaitWork && !sawNonThreadWaitWork
+        return ActiveRunTurnState(detail: detail, blockedOnThreadWait: blocked)
+    }
+
+    private static func isThreadWaitDynamicTool(payload: [String: Any]) -> Bool {
+        guard let rawName = payload["toolName"] as? String, !rawName.isEmpty else { return false }
+        let lower = rawName.lowercased()
+        if lower == "t3_thread_wait" || lower.hasSuffix("_t3_thread_wait") || lower.hasSuffix(":t3_thread_wait") || lower.hasSuffix(".t3_thread_wait") || lower.hasSuffix("/t3_thread_wait") {
+            return true
+        }
+        if lower == "delegate_task" || lower.hasSuffix("_delegate_task") || lower.hasSuffix(":delegate_task") || lower.hasSuffix(".delegate_task") || lower.hasSuffix("/delegate_task") {
+            if let input = payload["input"] as? [String: Any], (input["mode"] as? String) == "wait" {
+                return true
+            }
+        }
+        return false
     }
 
     private static func countCompletedTodayFast(db: OpaquePointer, startOfToday: Date, fallbackCount: Int) -> Int {
@@ -357,9 +458,31 @@ public final class T3DatabaseReader: Sendable {
         }
     }
 
-    private struct BackgroundTaskInfo {
-        let description: String
-        let awaited: Bool
+    public struct BackgroundTaskInfo: Sendable, Equatable {
+        public let taskId: String?
+        public let description: String
+        public let kind: String?
+        public let awaited: Bool?
+        public let holdsCompletion: Bool
+
+        public init(
+            taskId: String? = nil,
+            description: String,
+            kind: String? = nil,
+            awaited: Bool? = nil,
+            latestRunBackgroundWake: Bool = false
+        ) {
+            self.taskId = taskId
+            self.description = description
+            self.kind = kind
+            self.awaited = awaited
+            self.holdsCompletion = T3DatabaseReader.backgroundTaskHoldsCompletion(
+                kind: kind,
+                awaited: awaited,
+                taskId: taskId,
+                latestRunBackgroundWake: latestRunBackgroundWake
+            )
+        }
     }
 
     private static func extractBackgroundTasksFromArrayJSON(_ rawJSON: String?) -> [BackgroundTaskInfo] {
@@ -368,13 +491,186 @@ public final class T3DatabaseReader: Sendable {
               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
         }
-        return list.compactMap { item in
+        return extractBackgroundTasks(from: list, latestRunBackgroundWake: false)
+    }
+
+    public static func extractBackgroundTasks(
+        from raw: Any?,
+        latestRunBackgroundWake: Bool = false
+    ) -> [BackgroundTaskInfo] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        return list.map { item in
+            let taskId = (item["taskId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let desc = (item["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let cmd = (item["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = (desc?.isEmpty == false ? desc : cmd) ?? L10n.pick("Background task", pl: "Zadanie w tle")
-            let awaited = (item["awaited"] as? Bool) ?? true
-            return BackgroundTaskInfo(description: label, awaited: awaited)
+            let kind = (item["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let awaited = item["awaited"] as? Bool
+            return BackgroundTaskInfo(
+                taskId: taskId?.isEmpty == false ? taskId : nil,
+                description: label,
+                kind: kind?.isEmpty == false ? kind : nil,
+                awaited: awaited,
+                latestRunBackgroundWake: latestRunBackgroundWake
+            )
         }
+    }
+
+    public static func extractPullRequestWatchTasks(fromArrayJSON rawJSON: String?) -> [BackgroundTaskInfo] {
+        guard let rawJSON, !rawJSON.isEmpty, rawJSON != "[]",
+              let data = rawJSON.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return extractPullRequestWatchTasks(from: list)
+    }
+
+    /// Mirrors T3 Code `pullRequestWatchTasks(pullRequests)`: any linked PR with an active `watch`
+    /// (excluding `source == "stack-dismissed"`) keeps the thread in `Waiting` while checks/merge are pending.
+    public static func extractPullRequestWatchTasks(from raw: Any?) -> [BackgroundTaskInfo] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        var tasks: [BackgroundTaskInfo] = []
+        for pr in list {
+            guard let watch = pr["watch"] as? [String: Any] else { continue }
+            if (pr["source"] as? String) == "stack-dismissed" { continue }
+
+            let checksPending = watch["checksPending"] as? Bool
+            let until = watch["until"] as? String
+            let snapshotState = (pr["snapshot"] as? [String: Any])?["state"] as? String
+            let awaited = !(checksPending == false && until != "merged" && snapshotState != "merged")
+
+            let number = (pr["number"] as? NSNumber)?.intValue
+            let host = ((pr["host"] as? String) ?? "github.com").lowercased()
+            let repo = ((pr["repository"] as? String) ?? "").lowercased()
+            let taskId = number.map { "pull-request-watch:\(host)/\(repo)#\($0)" }
+            let label = number.map {
+                L10n.pick("Watching PR #\($0)", pl: "Obserwuje PR #\($0)")
+            } ?? L10n.pick("Watching pull request", pl: "Obserwuje PR")
+
+            tasks.append(BackgroundTaskInfo(
+                taskId: taskId,
+                description: label,
+                kind: "monitor",
+                awaited: awaited
+            ))
+        }
+        return tasks
+    }
+
+    public static func mergeBackgroundTasks(
+        providerTasks: [BackgroundTaskInfo],
+        turnItemTasks: [BackgroundTaskInfo],
+        pullRequestWatchTasks: [BackgroundTaskInfo]
+    ) -> [BackgroundTaskInfo] {
+        var result: [BackgroundTaskInfo] = []
+        var seenTaskIds = Set<String>()
+
+        func appendUnique(_ list: [BackgroundTaskInfo], overwriteExisting: Bool = false) {
+            for item in list {
+                if let tid = item.taskId, !tid.isEmpty {
+                    if seenTaskIds.contains(tid) {
+                        if overwriteExisting, let idx = result.firstIndex(where: { $0.taskId == tid }) {
+                            result[idx] = item
+                        }
+                        continue
+                    }
+                    seenTaskIds.insert(tid)
+                }
+                result.append(item)
+            }
+        }
+
+        appendUnique(providerTasks)
+        appendUnique(turnItemTasks)
+        appendUnique(pullRequestWatchTasks, overwriteExisting: true)
+        return result
+    }
+
+    /// Uses partial index `orchestration_v2_projection_turn_items_recovery_idx` (~0.05 ms on a 1.5 GB DB).
+    private static func loadPendingBackgroundTurnItems(db: OpaquePointer) -> [String: [BackgroundTaskInfo]] {
+        var byThread: [String: [BackgroundTaskInfo]] = [:]
+        let sql = """
+        SELECT ti.thread_id, ti.type, ti.payload_json, r.status
+        FROM orchestration_v2_projection_turn_items ti
+        LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = ti.run_id
+        WHERE ti.type IN ('command_execution', 'dynamic_tool', 'subagent')
+          AND ti.status IN ('pending', 'running', 'waiting');
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return byThread }
+        defer { sqlite3_finalize(stmt) }
+
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let threadId = columnString(stmt, 0), !threadId.isEmpty,
+                  let itemType = columnString(stmt, 1) else {
+                continue
+            }
+            let runStatus = columnString(stmt, 3)
+            if runStatus == "rolled_back" { continue }
+
+            let payload = parseJSONDict(columnString(stmt, 2))
+            if itemType == "dynamic_tool",
+               let input = payload["input"] as? [String: Any],
+               (input["persistent"] as? Bool) == true {
+                continue
+            }
+
+            let kind: String
+            switch itemType {
+            case "subagent":
+                kind = "subagent"
+            case "command_execution":
+                kind = (payload["monitor"] as? Bool) == true ? "monitor" : "command"
+            default:
+                kind = "background_task"
+            }
+
+            let taskId: String? = {
+                if itemType == "subagent", (payload["origin"] as? String) == "app_owned",
+                   let sid = payload["subagentId"] as? String, !sid.isEmpty {
+                    return sid
+                }
+                if let ref = payload["nativeItemRef"] as? [String: Any],
+                   let nid = ref["nativeId"] as? String, !nid.isEmpty {
+                    return nid
+                }
+                if let id = payload["id"] as? String, !id.isEmpty {
+                    return id
+                }
+                return nil
+            }()
+
+            let description: String = {
+                if let title = (payload["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                    return title
+                }
+                if itemType == "command_execution",
+                   let cmd = (payload["input"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                    let firstLine = cmd.components(separatedBy: .newlines).first ?? cmd
+                    return String(firstLine.prefix(56))
+                }
+                if itemType == "dynamic_tool",
+                   let toolName = (payload["toolName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !toolName.isEmpty {
+                    return toolName
+                }
+                if itemType == "subagent",
+                   let prompt = (payload["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+                    let firstLine = prompt.components(separatedBy: .newlines).first ?? prompt
+                    return String(firstLine.prefix(56))
+                }
+                return itemType == "subagent"
+                    ? L10n.pick("Subagent working", pl: "Podagent pracuje")
+                    : L10n.pick("Background task", pl: "Zadanie w tle")
+            }()
+
+            byThread[threadId, default: []].append(BackgroundTaskInfo(
+                taskId: taskId,
+                description: description,
+                kind: kind,
+                awaited: nil
+            ))
+        }
+        return byThread
     }
 
     public static func humanizeModel(_ slug: String) -> String {
@@ -434,22 +730,66 @@ public final class T3DatabaseReader: Sendable {
     }
 
     private static func loadOpenRuntimeRequests(db: OpaquePointer) -> [String: String] {
-        var result: [String: String] = [:]
-        let sql = """
-        SELECT thread_id, kind
-        FROM orchestration_v2_projection_runtime_requests
-        WHERE resolved_at IS NULL AND status = 'pending'
-        ORDER BY created_at DESC;
+        var direct: [String: String] = [:]
+        var fromSubagent: [String: String] = [:]
+
+        let sqlFull = """
+        SELECT
+            rr.thread_id,
+            rr.kind,
+            json_extract(rr.payload_json, '$.userOnly'),
+            json_extract(t.payload_json, '$.lineage.parentThreadId'),
+            json_extract(t.payload_json, '$.lineage.relationshipToParent')
+        FROM orchestration_v2_projection_runtime_requests rr
+        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = rr.thread_id
+        WHERE rr.resolved_at IS NULL AND rr.status = 'pending'
+        ORDER BY rr.created_at DESC;
         """
+        let sqlLegacy = """
+        SELECT
+            rr.thread_id,
+            rr.kind,
+            NULL,
+            json_extract(t.payload_json, '$.lineage.parentThreadId'),
+            json_extract(t.payload_json, '$.lineage.relationshipToParent')
+        FROM orchestration_v2_projection_runtime_requests rr
+        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = rr.thread_id
+        WHERE rr.resolved_at IS NULL AND rr.status = 'pending'
+        ORDER BY rr.created_at DESC;
+        """
+
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return result }
+        var hasUserOnlyColumn = true
+        if sqlite3_prepare_v2(db, sqlFull, -1, &stmt, nil) != SQLITE_OK {
+            hasUserOnlyColumn = false
+            guard sqlite3_prepare_v2(db, sqlLegacy, -1, &stmt, nil) == SQLITE_OK else { return direct }
+        }
+        guard let stmt else { return direct }
         defer { sqlite3_finalize(stmt) }
+
         while sqlite3_step(stmt) == SQLITE_ROW {
-            if let tid = columnString(stmt, 0), let kind = columnString(stmt, 1), result[tid] == nil {
-                result[tid] = kind
+            guard let tid = columnString(stmt, 0), let kind = columnString(stmt, 1) else { continue }
+            if kind == "auth_refresh" { continue }
+
+            let parentThreadId = columnString(stmt, 3)
+            let relationship = columnString(stmt, 4)
+            if let parent = parentThreadId, !parent.isEmpty {
+                let isSubagent = relationship == nil || relationship == "subagent"
+                let userOnly = sqlite3_column_type(stmt, 2) == SQLITE_NULL ? !hasUserOnlyColumn : (sqlite3_column_int(stmt, 2) != 0)
+                if isSubagent && (kind != "user_input" || userOnly) {
+                    if fromSubagent[parent] == nil || (fromSubagent[parent] == "user_input" && kind != "user_input") {
+                        fromSubagent[parent] = kind
+                    }
+                }
+            } else if direct[tid] == nil {
+                direct[tid] = kind
             }
         }
-        return result
+
+        for (parent, kind) in fromSubagent where direct[parent] == nil {
+            direct[parent] = kind
+        }
+        return direct
     }
 
     private static func columnString(_ stmt: OpaquePointer, _ index: Int32) -> String? {
