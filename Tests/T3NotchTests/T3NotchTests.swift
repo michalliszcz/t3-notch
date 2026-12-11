@@ -1399,4 +1399,188 @@ struct T3NotchCoreTests {
         #expect(item.action(for: .prepare) == .revealFile(path: "/tmp/Legacy_Spot_v1.mp4"))
         #expect(item.action(for: .encode) == .openSafari(url: URL(string: "https://dash.bunny.net/stream/100001/library/overview?vid=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!))
     }
+
+    @Test func sqliteReaderTracksPullRequestWatchBackgroundTurnItemsThreadWaitAndSubagentRequests() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3db-sync-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        try "env-laptop-1".write(to: tmp.appendingPathComponent("environment-id"), atomically: true, encoding: .utf8)
+        let dbPath = tmp.appendingPathComponent("statev2.sqlite").path
+
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+
+        let schema = """
+        CREATE TABLE projection_projects (project_id TEXT, title TEXT, deleted_at TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT,
+            deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT, thread_id TEXT, ordinal INTEGER, status TEXT,
+            requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads (
+            provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runtime_requests (
+            thread_id TEXT, kind TEXT, status TEXT, resolved_at TEXT, created_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+            run_id TEXT, ordinal INTEGER, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+        );
+
+        INSERT INTO projection_projects VALUES ('p1', 'Laptop', NULL);
+
+        INSERT INTO orchestration_v2_projection_threads VALUES
+            ('t-pr-watch', 'p1', 'PR Watch Pending', '2026-12-11T18:33:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null},"pullRequests":[{"host":"github.com","repository":"acme/app","number":42,"source":"created","snapshot":{"state":"open"},"watch":{"checksPending":true,"until":"merged"}}]}'),
+            ('t-pr-ended', 'p1', 'PR Watch Ended', '2026-12-11T18:32:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null},"pullRequests":[{"host":"github.com","repository":"acme/app","number":43,"source":"created","snapshot":{"state":"merged"},"endedWatch":{"passed":true}}]}'),
+            ('t-pr-dismissed', 'p1', 'PR Stack Dismissed', '2026-12-11T18:31:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null},"pullRequests":[{"host":"github.com","repository":"acme/app","number":44,"source":"stack-dismissed","snapshot":{"state":"open"},"watch":{"checksPending":true}}]}'),
+            ('t-bg-subagent', 'p1', 'Async Subagent Running', '2026-12-11T18:30:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null}}'),
+            ('t-bg-persistent', 'p1', 'Persistent Tool Done', '2026-12-11T18:29:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null}}'),
+            ('t-thread-wait', 'p1', 'Blocked On Thread Wait', '2026-12-11T18:28:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null}}'),
+            ('t-parent-subreq', 'p1', 'Parent With Subagent Approval', '2026-12-11T18:27:00Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":null}}'),
+            ('t-child-subreq', 'p1', 'Child Reviewer', '2026-12-11T18:27:05Z', NULL, NULL, NULL,
+             '{"lineage":{"parentThreadId":"t-parent-subreq","relationshipToParent":"subagent"}}');
+
+        INSERT INTO orchestration_v2_projection_runs VALUES
+            ('r-pr1', 't-pr-watch', 1, 'completed', '2026-12-11T18:30:00Z', '2026-12-11T18:31:00Z', '{}'),
+            ('r-pr2', 't-pr-ended', 1, 'completed', '2026-12-11T18:30:00Z', '2026-12-11T18:31:00Z', '{}'),
+            ('r-pr3', 't-pr-dismissed', 1, 'completed', '2026-12-11T18:30:00Z', '2026-12-11T18:31:00Z', '{}'),
+            ('r-bg1', 't-bg-subagent', 1, 'completed', '2026-12-11T18:28:00Z', '2026-12-11T18:29:00Z', '{}'),
+            ('r-bg2', 't-bg-persistent', 1, 'completed', '2026-12-11T18:28:00Z', '2026-12-11T18:29:00Z', '{}'),
+            ('r-wait', 't-thread-wait', 1, 'running', '2026-12-11T18:27:00Z', NULL, '{}'),
+            ('r-par', 't-parent-subreq', 1, 'completed', '2026-12-11T18:26:00Z', '2026-12-11T18:26:30Z', '{}'),
+            ('r-chi', 't-child-subreq', 1, 'running', '2026-12-11T18:26:10Z', NULL, '{}');
+
+        INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('r-bg1', 1, 't-bg-subagent', 'subagent', 'running', '2026-12-11T18:29:30Z', '{"id":"sub-1","title":"Code Reviewer"}'),
+            ('r-bg2', 1, 't-bg-persistent', 'dynamic_tool', 'running', '2026-12-11T18:29:30Z', '{"id":"dt-1","toolName":"watcher","input":{"persistent":true}}'),
+            ('r-wait', 1, 't-thread-wait', 'dynamic_tool', 'running', '2026-12-11T18:27:10Z', '{"id":"dt-2","toolName":"t3_thread_wait","title":"Waiting on peer thread"}');
+
+        INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+            ('t-child-subreq', 'command', 'pending', NULL, '2026-12-11T18:27:05Z', '{"command":"git status"}');
+        """
+        #expect(sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK)
+
+        let reader = T3DatabaseReader(userDataDir: tmp)
+        let res = reader.readThreads(now: T3DatabaseReader.parseISODate("2026-12-11T18:33:10Z")!)
+        let byId = Dictionary(uniqueKeysWithValues: res.active.map { ($0.id, $0) })
+
+        #expect(byId["t-pr-watch"]?.badge == .waiting)
+        #expect(byId["t-pr-watch"]?.activeDetail?.contains("#42") == true)
+        #expect(byId["t-pr-ended"]?.badge == .done)
+        #expect(byId["t-pr-dismissed"]?.badge == .done)
+        #expect(byId["t-bg-subagent"]?.badge == .waiting)
+        #expect(byId["t-bg-subagent"]?.activeDetail == "Code Reviewer")
+        #expect(byId["t-bg-persistent"]?.badge == .done)
+        #expect(byId["t-thread-wait"]?.badge == .waiting)
+        #expect(byId["t-parent-subreq"]?.badge == .approval)
+        #expect(byId["t-child-subreq"] == nil)
+    }
+
+    @Test func desktopCacheReaderHandlesBlockedOnThreadWaitSubagentKindPrWatchAndSubagentRequests() throws {
+        let shellObj: [String: Any] = [
+            "environmentId": "env-laptop-2",
+            "snapshot": [
+                "projects": [
+                    ["id": "p1", "title": "Laptop"],
+                ],
+                "threads": [
+                    [
+                        "id": "t-wait-peer",
+                        "projectId": "p1",
+                        "title": "Waiting on delegate",
+                        "status": "running",
+                        "activityRunStatus": "running",
+                        "blockedOnThreadWait": true,
+                        "updatedAt": "2026-12-11T18:33:00Z",
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "t-subagent-bg",
+                        "projectId": "p1",
+                        "title": "Subagent bg without awaited flag",
+                        "status": "completed",
+                        "updatedAt": "2026-12-11T18:32:00Z",
+                        "pendingBackgroundTasks": [
+                            ["taskId": "sub-9", "kind": "subagent", "description": "Spec Reviewer"],
+                        ],
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "t-idle-pr-watch",
+                        "projectId": "p1",
+                        "title": "Idle with PR watch",
+                        "status": "idle",
+                        "updatedAt": "2026-12-11T18:31:00Z",
+                        "pullRequests": [
+                            [
+                                "host": "github.com",
+                                "repository": "acme/app",
+                                "number": 99,
+                                "source": "created",
+                                "snapshot": ["state": "open"],
+                                "watch": ["checksPending": true, "until": "merged"],
+                            ],
+                        ],
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "t-cmd-unawaited",
+                        "projectId": "p1",
+                        "title": "Background dev server does not hold completion",
+                        "status": "completed",
+                        "updatedAt": "2026-12-11T18:30:00Z",
+                        "pendingBackgroundTasks": [
+                            ["taskId": "cmd-1", "kind": "command", "description": "npm run dev"],
+                        ],
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "t-parent",
+                        "projectId": "p1",
+                        "title": "Parent thread",
+                        "status": "completed",
+                        "updatedAt": "2026-12-11T18:29:00Z",
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "t-child",
+                        "projectId": "p1",
+                        "title": "Child subagent",
+                        "status": "running",
+                        "activityRunStatus": "running",
+                        "updatedAt": "2026-12-11T18:29:10Z",
+                        "pendingRuntimeRequest": ["kind": "user_input", "userOnly": true],
+                        "lineage": ["parentThreadId": "t-parent", "relationshipToParent": "subagent"],
+                    ],
+                ],
+            ],
+        ]
+
+        let data = try JSONSerialization.data(withJSONObject: shellObj)
+        let parsed = try #require(T3DesktopCacheReader.parseShellSnapshot(
+            from: data,
+            expectedEnvironmentId: "env-laptop-2",
+            now: T3DatabaseReader.parseISODate("2026-12-11T18:33:10Z")!
+        ))
+        let byId = Dictionary(uniqueKeysWithValues: parsed.snapshot.activeThreads.map { ($0.id, $0) })
+
+        #expect(byId["t-wait-peer"]?.badge == .waiting)
+        #expect(byId["t-subagent-bg"]?.badge == .waiting)
+        #expect(byId["t-idle-pr-watch"]?.badge == .waiting)
+        #expect(byId["t-cmd-unawaited"]?.badge == .done)
+        #expect(byId["t-parent"]?.badge == .input)
+        #expect(byId["t-child"] == nil)
+    }
 }
