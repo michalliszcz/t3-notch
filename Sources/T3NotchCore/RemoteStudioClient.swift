@@ -98,31 +98,42 @@ public enum RemoteStudioClient {
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-                proc.arguments = [
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=4",
-                    "-o", "StrictHostKeyChecking=accept-new",
-                    host,
-                    remoteCmd,
-                ]
-                let errPipe = Pipe()
-                proc.standardOutput = FileHandle.nullDevice
-                proc.standardError = errPipe
-                do {
-                    try proc.run()
-                } catch {
-                    cont.resume(throwing: RemoteStudioError.sshFailed(error.localizedDescription))
-                    return
-                }
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                if proc.terminationStatus == 0 {
-                    cont.resume()
-                } else {
-                    let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(proc.terminationStatus)"
-                    cont.resume(throwing: RemoteStudioError.sshFailed(msg))
+                autoreleasepool {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                    proc.arguments = [
+                        "-o", "BatchMode=yes",
+                        "-o", "ConnectTimeout=4",
+                        "-o", "StrictHostKeyChecking=accept-new",
+                        host,
+                        remoteCmd,
+                    ]
+                    let errPipe = Pipe()
+                    var childWriteEndClosed = false
+                    defer {
+                        if !childWriteEndClosed {
+                            try? errPipe.fileHandleForWriting.close()
+                        }
+                        try? errPipe.fileHandleForReading.close()
+                    }
+                    proc.standardOutput = FileHandle.nullDevice
+                    proc.standardError = errPipe
+                    do {
+                        try proc.run()
+                    } catch {
+                        cont.resume(throwing: RemoteStudioError.sshFailed(error.localizedDescription))
+                        return
+                    }
+                    try? errPipe.fileHandleForWriting.close()
+                    childWriteEndClosed = true
+                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    if proc.terminationStatus == 0 {
+                        cont.resume()
+                    } else {
+                        let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(proc.terminationStatus)"
+                        cont.resume(throwing: RemoteStudioError.sshFailed(msg))
+                    }
                 }
             }
         }
@@ -130,33 +141,46 @@ public enum RemoteStudioClient {
 
     public static func fetchOneShotSnapshot(host: String) -> DashboardSnapshot? {
         guard RemoteStudioConfig.isSafeHostAlias(host) else { return nil }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        proc.arguments = [
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=3",
-            "-o", "StrictHostKeyChecking=accept-new",
-            host,
-            "\"\(RemoteStudioConfig.remoteAppBinary)\" --snapshot-json",
-        ]
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return nil
+        return autoreleasepool {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            proc.arguments = [
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=3",
+                "-o", "StrictHostKeyChecking=accept-new",
+                host,
+                "\"\(RemoteStudioConfig.remoteAppBinary)\" --snapshot-json",
+            ]
+            let outPipe = Pipe()
+            var childWriteEndClosed = false
+            defer {
+                if !childWriteEndClosed {
+                    try? outPipe.fileHandleForWriting.close()
+                }
+                try? outPipe.fileHandleForReading.close()
+            }
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+            } catch {
+                return nil
+            }
+            try? outPipe.fileHandleForWriting.close()
+            childWriteEndClosed = true
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0, !data.isEmpty else { return nil }
+            return DashboardSnapshot.decodeNDJSONLine(data)
         }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0, !data.isEmpty else { return nil }
-        return DashboardSnapshot.decodeNDJSONLine(data)
     }
 }
 
 /// Event-driven NDJSON stream (`T3Notch --watch-stream`) over SSH to an optional user-configured remote host.
 public final class RemoteStudioStream: @unchecked Sendable {
     private let host: String
+    private let initialBackoffSeconds: TimeInterval
+    private let processBuilder: (@Sendable (String) -> Process)?
     private let onSnapshot: @Sendable (DashboardSnapshot) -> Void
     private let onConnectionStateChanged: @Sendable (Bool) -> Void
 
@@ -183,6 +207,22 @@ public final class RemoteStudioStream: @unchecked Sendable {
         onConnectionStateChanged: @escaping @Sendable (Bool) -> Void
     ) {
         self.host = host
+        self.initialBackoffSeconds = 5.0
+        self.processBuilder = nil
+        self.onSnapshot = onSnapshot
+        self.onConnectionStateChanged = onConnectionStateChanged
+    }
+
+    internal init(
+        host: String,
+        initialBackoffSeconds: TimeInterval,
+        processBuilder: (@Sendable (String) -> Process)? = nil,
+        onSnapshot: @escaping @Sendable (DashboardSnapshot) -> Void,
+        onConnectionStateChanged: @escaping @Sendable (Bool) -> Void
+    ) {
+        self.host = host
+        self.initialBackoffSeconds = max(0.001, initialBackoffSeconds)
+        self.processBuilder = processBuilder
         self.onSnapshot = onSnapshot
         self.onConnectionStateChanged = onConnectionStateChanged
     }
@@ -294,46 +334,70 @@ public final class RemoteStudioStream: @unchecked Sendable {
     }
 
     private func runLoop(generation gen: UInt64) {
-        var backoffSeconds: TimeInterval = 5.0
+        var backoffSeconds: TimeInterval = initialBackoffSeconds
 
         while isCurrentGeneration(gen) {
-            let receivedAny = runSingleSession(generation: gen)
-            if !isCurrentGeneration(gen) { break }
+            let shouldContinue: Bool = autoreleasepool {
+                let receivedAny = runSingleSession(generation: gen)
+                if !isCurrentGeneration(gen) { return false }
 
-            onConnectionStateChanged(false)
-            backoffSeconds = Self.nextBackoffSeconds(current: backoffSeconds, receivedAny: receivedAny)
+                onConnectionStateChanged(false)
+                if processBuilder == nil {
+                    backoffSeconds = Self.nextBackoffSeconds(current: backoffSeconds, receivedAny: receivedAny)
+                } else {
+                    backoffSeconds = initialBackoffSeconds
+                }
 
-            lock.lock()
-            let canWait = isStarted && !isSuspended && generation == gen
-            if canWait { isWaitingForBackoff = true }
-            lock.unlock()
-            if !canWait { break }
+                lock.lock()
+                let canWait = isStarted && !isSuspended && generation == gen
+                if canWait { isWaitingForBackoff = true }
+                lock.unlock()
+                if !canWait { return false }
 
-            // Zero-wakeup sleep interrupted immediately by stop(), setSuspended(true), or subsequent NWPathMonitor changes.
-            _ = wakeSemaphore.wait(timeout: .now() + backoffSeconds)
+                // Zero-wakeup sleep interrupted immediately by stop(), setSuspended(true), or subsequent NWPathMonitor changes.
+                _ = wakeSemaphore.wait(timeout: .now() + backoffSeconds)
 
-            lock.lock()
-            isWaitingForBackoff = false
-            lock.unlock()
+                lock.lock()
+                isWaitingForBackoff = false
+                lock.unlock()
+                return true
+            }
+            if !shouldContinue { break }
         }
     }
 
     private func runSingleSession(generation gen: UInt64) -> Bool {
         guard RemoteStudioConfig.isSafeHostAlias(host) else { return false }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        proc.arguments = [
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=5",
-            "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=2",
-            "-o", "StrictHostKeyChecking=accept-new",
-            host,
-            "\"\(RemoteStudioConfig.remoteAppBinary)\" --watch-stream",
-        ]
+        let proc: Process
+        if let processBuilder {
+            proc = processBuilder(host)
+        } else {
+            let sshProc = Process()
+            sshProc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            sshProc.arguments = [
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=5",
+                "-o", "ServerAliveInterval=15",
+                "-o", "ServerAliveCountMax=2",
+                "-o", "StrictHostKeyChecking=accept-new",
+                host,
+                "\"\(RemoteStudioConfig.remoteAppBinary)\" --watch-stream",
+            ]
+            proc = sshProc
+        }
 
         let inPipe = Pipe()
         let outPipe = Pipe()
+        var childEndsClosed = false
+        defer {
+            if !childEndsClosed {
+                try? inPipe.fileHandleForReading.close()
+                try? outPipe.fileHandleForWriting.close()
+            }
+            try? inPipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
+        }
+
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
@@ -353,6 +417,10 @@ public final class RemoteStudioStream: @unchecked Sendable {
             clearActiveProcess(proc)
             return false
         }
+        // Zamykamy końce należące do dziecka od razu po uruchomieniu procesu, aby nie utrzymywać otwartych PIPE FD po stronie rodzica.
+        try? inPipe.fileHandleForReading.close()
+        try? outPipe.fileHandleForWriting.close()
+        childEndsClosed = true
 
         let readFD = outPipe.fileHandleForReading.fileDescriptor
         var buffer = Data()

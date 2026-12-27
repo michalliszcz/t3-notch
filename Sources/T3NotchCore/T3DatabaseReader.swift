@@ -74,7 +74,8 @@ public final class T3DatabaseReader: Sendable {
                 r.completed_at,
                 json_extract(pt.payload_json, '$.pendingBackgroundTasks'),
                 json_extract(pt.payload_json, '$.goal.status'),
-                json_extract(t.payload_json, '$.pullRequests')
+                json_extract(t.payload_json, '$.pullRequests'),
+                json_extract(t.payload_json, '$.limitRecovery.runId')
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs r
                 ON r.run_id = (
@@ -142,6 +143,7 @@ public final class T3DatabaseReader: Sendable {
                 let bgTasksJSON = Self.columnString(stmt, 14)
                 let hasActiveGoal = Self.columnString(stmt, 15) == "active"
                 let pullRequestsJSON = Self.columnString(stmt, 16)
+                let limitRecoveryRunId = Self.columnString(stmt, 17)
 
                 let isRunActivelyExecuting = runStatus == "preparing" || runStatus == "starting" || runStatus == "running" || runStatus == "queued"
                 let bgTasks: [BackgroundTaskInfo]
@@ -156,6 +158,7 @@ public final class T3DatabaseReader: Sendable {
                         pullRequestWatchTasks: Self.extractPullRequestWatchTasks(fromArrayJSON: pullRequestsJSON)
                     )
                 }
+                let actionBgTasks = bgTasks.filter(\.needsUserAction)
                 let holdingBgTasks = bgTasks.filter(\.holdsCompletion)
 
                 let activeRunState: ActiveRunTurnState = {
@@ -167,13 +170,22 @@ public final class T3DatabaseReader: Sendable {
                 }()
 
                 let openReqKind = pendingRequests[threadId]
+                let isUsageLimited: Bool = {
+                    guard let runId, !runId.isEmpty,
+                          let limitRecoveryRunId, !limitRecoveryRunId.isEmpty else {
+                        return false
+                    }
+                    return limitRecoveryRunId == runId
+                }()
                 guard let badge = Self.resolveBadge(
                     runStatus: runStatus,
                     openRequestKind: openReqKind,
                     hasAwaitedBackgroundTasks: !holdingBgTasks.isEmpty,
                     isSettled: isSettled,
                     stopRequested: stopRequested,
-                    blockedOnThreadWait: activeRunState.blockedOnThreadWait
+                    blockedOnThreadWait: activeRunState.blockedOnThreadWait,
+                    hasUserActionBackgroundTasks: !actionBgTasks.isEmpty,
+                    isUsageLimited: isUsageLimited
                 ) else {
                     continue
                 }
@@ -203,14 +215,20 @@ public final class T3DatabaseReader: Sendable {
                 let runStartedAt = Self.parseISODate(runStartedIso)
 
                 var detail: String? = nil
-                if let firstBg = holdingBgTasks.first ?? bgTasks.first {
+                if let firstAction = actionBgTasks.first {
+                    detail = firstAction.description
+                } else if let firstBg = holdingBgTasks.first ?? bgTasks.first {
                     detail = firstBg.description
                 } else if badge == .working || badge == .preparing || (badge == .waiting && activeRunState.blockedOnThreadWait) {
                     detail = activeRunState.detail
                 } else if badge == .approval {
                     detail = L10n.pick("Waiting for approval in T3 Code", pl: "Czeka na zatwierdzenie akcji w T3 Code")
+                } else if badge == .action {
+                    detail = L10n.pick("Needs your action in T3 Code", pl: "Wymaga Twojej akcji w T3 Code")
                 } else if badge == .input {
                     detail = L10n.pick("Waiting for your reply in T3 Code", pl: "Czeka na Twoją odpowiedź w T3 Code")
+                } else if badge == .limited {
+                    detail = L10n.pick("Usage limit reached", pl: "Osiągnięto limit użycia")
                 } else if badge == .failed {
                     detail = L10n.pick("Last run failed", pl: "Ostatni bieg zakończył się błędem")
                 }
@@ -265,12 +283,15 @@ public final class T3DatabaseReader: Sendable {
         hasAwaitedBackgroundTasks: Bool,
         isSettled: Bool,
         stopRequested: Bool,
-        blockedOnThreadWait: Bool = false
+        blockedOnThreadWait: Bool = false,
+        hasUserActionBackgroundTasks: Bool = false,
+        isUsageLimited: Bool = false
     ) -> ThreadBadgeKind? {
         if let kind = openRequestKind, kind != "auth_refresh" {
             return kind == "user_input" ? .input : .approval
         }
         guard let status = runStatus else {
+            if hasUserActionBackgroundTasks { return .action }
             return hasAwaitedBackgroundTasks ? .waiting : nil
         }
         switch status {
@@ -279,8 +300,11 @@ public final class T3DatabaseReader: Sendable {
         case "running":
             return blockedOnThreadWait ? .waiting : .working
         case "waiting":
-            return .waiting
+            return hasUserActionBackgroundTasks ? .action : .waiting
         case "completed", "interrupted":
+            if hasUserActionBackgroundTasks {
+                return .action
+            }
             if hasAwaitedBackgroundTasks {
                 return .waiting
             }
@@ -289,10 +313,13 @@ public final class T3DatabaseReader: Sendable {
             }
             return .done
         case "failed":
-            return isSettled ? .done : .failed
+            if isSettled { return .done }
+            return isUsageLimited ? .limited : .failed
         case "idle", "rolled_back":
+            if hasUserActionBackgroundTasks { return .action }
             return hasAwaitedBackgroundTasks ? .waiting : nil
         default:
+            if hasUserActionBackgroundTasks { return .action }
             return hasAwaitedBackgroundTasks ? .waiting : nil
         }
     }
@@ -463,6 +490,7 @@ public final class T3DatabaseReader: Sendable {
         public let description: String
         public let kind: String?
         public let awaited: Bool?
+        public let needsUserAction: Bool
         public let holdsCompletion: Bool
 
         public init(
@@ -470,13 +498,15 @@ public final class T3DatabaseReader: Sendable {
             description: String,
             kind: String? = nil,
             awaited: Bool? = nil,
+            needsUserAction: Bool = false,
             latestRunBackgroundWake: Bool = false
         ) {
             self.taskId = taskId
             self.description = description
             self.kind = kind
             self.awaited = awaited
-            self.holdsCompletion = T3DatabaseReader.backgroundTaskHoldsCompletion(
+            self.needsUserAction = needsUserAction
+            self.holdsCompletion = needsUserAction || T3DatabaseReader.backgroundTaskHoldsCompletion(
                 kind: kind,
                 awaited: awaited,
                 taskId: taskId,
@@ -506,11 +536,13 @@ public final class T3DatabaseReader: Sendable {
             let label = (desc?.isEmpty == false ? desc : cmd) ?? L10n.pick("Background task", pl: "Zadanie w tle")
             let kind = (item["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let awaited = item["awaited"] as? Bool
+            let needsUserAction = (item["needsUserAction"] as? Bool) == true
             return BackgroundTaskInfo(
                 taskId: taskId?.isEmpty == false ? taskId : nil,
                 description: label,
                 kind: kind?.isEmpty == false ? kind : nil,
                 awaited: awaited,
+                needsUserAction: needsUserAction,
                 latestRunBackgroundWake: latestRunBackgroundWake
             )
         }
@@ -679,6 +711,16 @@ public final class T3DatabaseReader: Sendable {
         if lower.contains("claude-sonnet-5-5") { return "Sonnet 5.5" }
         if lower.contains("claude-fable-5-2") { return "Fable 5.2" }
         if lower.contains("claude-haiku-5-5") { return "Haiku 5.5" }
+        if lower.contains("gpt-6.3-astra") { return "GPT-6.3 Astra" }
+        if lower.contains("gpt-6.2-astra") { return "GPT-6.2 Astra" }
+        if lower.contains("gpt-6.2-sol") { return "GPT-6.2 Sol" }
+        if lower.contains("gpt-6.1-terra") { return "GPT-6.1 Terra" }
+        if lower.contains("gpt-6.1-sol") { return "GPT-6.1 Sol" }
+        if lower.contains("gpt-6-astra") { return "GPT-6 Astra" }
+        if lower.contains("gpt-6-luna") { return "GPT-6 Luna" }
+        if lower.contains("gemini-pro-orchestrator-neon") { return "Orchestrator Neon" }
+        if lower.contains("gemini-pro-orchestrator") { return "Orchestrator" }
+        if lower.contains("gemini-helium") { return "Gemini Helium" }
         if lower.contains("gemini-4-carbon") { return "Gemini 4 Carbon" }
         if lower.contains("gemini-4-neon") { return "Gemini 4 Neon" }
         if lower.contains("gemini-4-argon") { return "Gemini 4 Argon" }

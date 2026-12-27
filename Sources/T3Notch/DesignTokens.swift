@@ -30,9 +30,9 @@ enum NotchTokens {
             infoBlue
         case .waiting:
             textSecondary
-        case .approval:
+        case .approval, .limited:
             warningAmber
-        case .input:
+        case .action, .input:
             inputIndigo
         case .failed:
             errorRed
@@ -122,8 +122,11 @@ struct T3StatusBadgeIcon: View {
             case .approval:
                 ApprovalShieldShape()
                     .stroke(color, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
-            case .input:
+            case .action, .input:
                 InputPromptShape()
+                    .stroke(color, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
+            case .limited:
+                LimitedClockShape()
                     .stroke(color, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
             case .done:
                 DoneCheckCircleShape()
@@ -341,6 +344,20 @@ private struct InputPromptShape: Shape {
         p.addEllipse(in: CGRect(x: rect.midX - r, y: rect.midY - r, width: r * 2, height: r * 2))
         let d = min(w, h) * (1.2 / 24.0)
         p.addEllipse(in: CGRect(x: rect.midX - d, y: rect.midY - d, width: d * 2, height: d * 2))
+        return p
+    }
+}
+
+private struct LimitedClockShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let w = rect.width
+        let h = rect.height
+        let r = min(w, h) * (9.5 / 24.0)
+        p.addEllipse(in: CGRect(x: rect.midX - r, y: rect.midY - r, width: r * 2, height: r * 2))
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY + h * (7.2 / 24.0)))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.minX + w * (15.4 / 24.0), y: rect.minY + h * (13.8 / 24.0)))
         return p
     }
 }

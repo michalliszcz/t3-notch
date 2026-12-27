@@ -1497,7 +1497,7 @@ private struct EventAlertBannerRow: View {
 
                 if !isSwiping {
                     Button(action: onOpen) {
-                        Text(alert.kind == .threadCompleted ? L10n.pick("Open", pl: "Otwórz") : L10n.pick("Reply", pl: "Odpowiedz"))
+                        Text((alert.kind == .needsInput || alert.kind == .needsApproval) ? L10n.pick("Reply", pl: "Odpowiedz") : L10n.pick("Open", pl: "Otwórz"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(accent)
                             .padding(.horizontal, 8)

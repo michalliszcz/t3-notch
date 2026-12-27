@@ -45,13 +45,6 @@ final class NotchOverlayPanel: NSPanel {
     }
 }
 
-private struct PointerGateState: Sendable {
-    var combinedZone: CGRect = .zero
-    var activeZoneMinY: CGFloat = 0
-    var mustTrackExit: Bool = false
-    var hasTransientExpansion: Bool = false
-}
-
 private final class PointerGateBox: Sendable {
     let mutex = Mutex<PointerGateState>(PointerGateState())
 }
@@ -135,6 +128,9 @@ final class NotchWindowController {
         store.onVisibilityChanged = { [weak self] in
             self?.syncVisibility()
         }
+        store.onSleepStateChanged = { [weak self] in
+            self?.syncFullscreenTimer()
+        }
         store.onExpansionChanged = { [weak self] in
             self?.applyFullscreenHiding()
             self?.placeCardBelowActiveWindow()
@@ -174,16 +170,35 @@ final class NotchWindowController {
             }
         }
 
-        let timer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+        syncFullscreenTimer()
+    }
+
+    // MARK: - Fullscreen (film w Safari/YouTube, podgląd Resolve): Notch znika, najechanie dalej go pokazuje
+
+    private func startFullscreenTimerIfNeeded() {
+        guard fullscreenTimer == nil, !store.isScreenSleeping, !store.isNotchHidden else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 12.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshFullscreenState()
             }
         }
-        timer.tolerance = 1.0
+        timer.tolerance = 4.0
         fullscreenTimer = timer
     }
 
-    // MARK: - Fullscreen (film w Safari/YouTube, podgląd Resolve): Notch znika, najechanie dalej go pokazuje
+    private func stopFullscreenTimer() {
+        fullscreenTimer?.invalidate()
+        fullscreenTimer = nil
+    }
+
+    private func syncFullscreenTimer() {
+        if store.isScreenSleeping || store.isNotchHidden {
+            stopFullscreenTimer()
+        } else {
+            startFullscreenTimerIfNeeded()
+            refreshFullscreenState()
+        }
+    }
 
     private func refreshFullscreenState() {
         guard !store.isScreenSleeping, !store.isNotchHidden else { return }
@@ -241,6 +256,7 @@ final class NotchWindowController {
     }
 
     func hide() {
+        stopFullscreenTimer()
         stopPointerMonitors()
         dockPanel.orderOut(nil)
         cardPanel.orderOut(nil)
@@ -248,6 +264,7 @@ final class NotchWindowController {
 
     func syncVisibility() {
         if store.isNotchHidden {
+            stopFullscreenTimer()
             stopPointerMonitors()
             dockPanel.orderOut(nil)
             cardPanel.orderOut(nil)
@@ -256,6 +273,7 @@ final class NotchWindowController {
             dockPanel.orderFrontRegardless()
             placeCardBelowActiveWindow()
             startPointerMonitors()
+            syncFullscreenTimer()
         }
     }
 
@@ -404,12 +422,14 @@ final class NotchWindowController {
         let trackExit = wasPointerInside
         let minY = (expanded || trackExit) ? cFrame.minY - 24 : (dFrame.minY - 28)
         let hasTransient = store.isHovered || store.isClickExpanded || store.isEventExpanded || store.activeEventAlert != nil
+        let pinned = store.isPinned
 
         gateBox.mutex.withLock { state in
             state.combinedZone = unionFrame
             state.activeZoneMinY = minY
             state.mustTrackExit = trackExit
             state.hasTransientExpansion = hasTransient
+            state.isPinned = pinned
         }
     }
 
@@ -443,7 +463,7 @@ final class NotchWindowController {
         globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             let mouse = NSEvent.mouseLocation
             let relevant = gateBox.mutex.withLock { st in
-                st.mustTrackExit || (mouse.y >= st.activeZoneMinY && st.combinedZone.contains(mouse))
+                st.shouldTrackMove(at: mouse)
             }
             guard relevant else { return }
             Task { @MainActor in
@@ -453,6 +473,8 @@ final class NotchWindowController {
 
         let clickMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: clickMask) { [weak self] _ in
+            let relevant = gateBox.mutex.withLock { $0.shouldHandleExternalClick }
+            guard relevant else { return }
             Task { @MainActor in
                 self?.handleExternalClick()
             }

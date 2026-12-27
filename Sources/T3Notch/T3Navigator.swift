@@ -40,14 +40,21 @@ enum T3Navigator {
     }
 
     static func activateT3Code() {
-        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first {
-            running.activate(options: [.activateAllWindows])
-            return
-        }
         if let appURL = findT3ApplicationURL() {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.openApplication(at: appURL, configuration: config, completionHandler: nil)
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, error in
+                if error != nil {
+                    Task { @MainActor in
+                        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+                            .first?.activate(options: [.activateAllWindows])
+                    }
+                }
+            }
+            return
+        }
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first {
+            running.activate(options: [.activateAllWindows])
         }
     }
 
