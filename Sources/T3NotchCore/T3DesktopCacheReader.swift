@@ -1181,7 +1181,9 @@ public final class T3DesktopCacheReader: Sendable {
                     turnItemTasks: [],
                     pullRequestWatchTasks: T3DatabaseReader.extractPullRequestWatchTasks(from: t["pullRequests"])
                 )
+            let actionBgTasks = bgTasks.filter(\.needsUserAction)
             let holdingBgTasks = bgTasks.filter(\.holdsCompletion)
+            let isUsageLimited = (t["lastErrorClass"] as? String) == "usage_limit"
 
             guard let badge = T3DatabaseReader.resolveBadge(
                 runStatus: effectiveRunStatus,
@@ -1189,7 +1191,9 @@ public final class T3DesktopCacheReader: Sendable {
                 hasAwaitedBackgroundTasks: !holdingBgTasks.isEmpty,
                 isSettled: isSettled,
                 stopRequested: stopRequested,
-                blockedOnThreadWait: blockedOnThreadWait
+                blockedOnThreadWait: blockedOnThreadWait,
+                hasUserActionBackgroundTasks: !actionBgTasks.isEmpty,
+                isUsageLimited: isUsageLimited
             ) else {
                 continue
             }
@@ -1223,12 +1227,23 @@ public final class T3DesktopCacheReader: Sendable {
             }()
 
             var detail: String? = nil
-            if let firstBg = holdingBgTasks.first ?? bgTasks.first {
+            if let firstAction = actionBgTasks.first {
+                detail = firstAction.description
+            } else if let firstBg = holdingBgTasks.first ?? bgTasks.first {
                 detail = firstBg.description
             } else if badge == .approval {
                 detail = L10n.pick("Waiting for approval in T3 Code", pl: "Czeka na zatwierdzenie akcji w T3 Code")
+            } else if badge == .action {
+                detail = L10n.pick("Needs your action in T3 Code", pl: "Wymaga Twojej akcji w T3 Code")
             } else if badge == .input {
                 detail = L10n.pick("Waiting for your reply in T3 Code", pl: "Czeka na Twoją odpowiedź w T3 Code")
+            } else if badge == .limited {
+                if let err = (t["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+                    let firstLine = err.components(separatedBy: .newlines).first ?? err
+                    detail = String(firstLine.prefix(56))
+                } else {
+                    detail = L10n.pick("Usage limit reached", pl: "Osiągnięto limit użycia")
+                }
             } else if badge == .failed {
                 if let err = (t["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
                     let firstLine = err.components(separatedBy: .newlines).first ?? err

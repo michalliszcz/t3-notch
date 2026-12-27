@@ -6,7 +6,9 @@ public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable 
     case working
     case waiting
     case approval
+    case action
     case input
+    case limited
     case failed
     case done
 
@@ -16,7 +18,9 @@ public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable 
         case .working: "Working"
         case .waiting: L10n.pick("Waiting", pl: "W tle")
         case .approval: L10n.pick("Approval", pl: "Akceptacja")
+        case .action: L10n.pick("Needs you", pl: "Wymaga Ciebie")
         case .input: L10n.pick("Input", pl: "Pytanie")
+        case .limited: L10n.pick("Limited", pl: "Limit")
         case .failed: L10n.pick("Failed", pl: "Błąd")
         case .done: L10n.pick("Done", pl: "Gotowe")
         }
@@ -26,14 +30,14 @@ public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable 
         switch self {
         case .preparing, .working, .waiting:
             true
-        case .approval, .input, .failed, .done:
+        case .approval, .action, .input, .limited, .failed, .done:
             false
         }
     }
 
     public var needsUserAttention: Bool {
         switch self {
-        case .approval, .input, .failed:
+        case .approval, .action, .input, .limited, .failed:
             true
         case .preparing, .working, .waiting, .done:
             false
@@ -43,7 +47,9 @@ public enum ThreadBadgeKind: String, Sendable, Equatable, CaseIterable, Codable 
     public var sortRank: Int {
         switch self {
         case .approval: 0
+        case .action: 1
         case .input: 1
+        case .limited: 2
         case .failed: 2
         case .working: 3
         case .preparing: 4
@@ -912,15 +918,19 @@ public enum MachineGlanceMode: Sendable, Equatable {
 public struct NotchEventAlert: Sendable, Equatable, Identifiable {
     public enum Kind: String, Sendable, Equatable {
         case threadCompleted
+        case needsAction
         case needsInput
         case needsApproval
+        case usageLimited
         case threadFailed
 
         public var headlinePL: String {
             switch self {
             case .threadCompleted: L10n.pick("Thread completed", pl: "Wątek ukończony")
+            case .needsAction: L10n.pick("Needs your action", pl: "Wymaga Twojej akcji")
             case .needsInput: L10n.pick("Needs your input", pl: "Czeka na Twój input")
             case .needsApproval: L10n.pick("Needs approval", pl: "Czeka na zatwierdzenie")
+            case .usageLimited: L10n.pick("Usage limit reached", pl: "Osiągnięto limit użycia")
             case .threadFailed: L10n.pick("Thread failed", pl: "Błąd w wątku")
             }
         }
@@ -928,8 +938,10 @@ public struct NotchEventAlert: Sendable, Equatable, Identifiable {
         public var shortHeadlinePL: String {
             switch self {
             case .threadCompleted: L10n.pick("Completed", pl: "Ukończono")
+            case .needsAction: L10n.pick("Needs you", pl: "Wymaga Ciebie")
             case .needsInput: L10n.pick("Needs input", pl: "Czeka na input")
             case .needsApproval: L10n.pick("Approval", pl: "Akceptacja")
+            case .usageLimited: L10n.pick("Limited", pl: "Limit")
             case .threadFailed: L10n.pick("Failed", pl: "Błąd wątku")
             }
         }
@@ -937,15 +949,17 @@ public struct NotchEventAlert: Sendable, Equatable, Identifiable {
         public var autoDismissSeconds: TimeInterval {
             switch self {
             case .threadCompleted: 10.0
-            case .needsInput, .needsApproval, .threadFailed: 20.0
+            case .needsAction, .needsInput, .needsApproval, .usageLimited, .threadFailed: 20.0
             }
         }
 
         public var badgeKind: ThreadBadgeKind {
             switch self {
             case .threadCompleted: .done
+            case .needsAction: .action
             case .needsInput: .input
             case .needsApproval: .approval
+            case .usageLimited: .limited
             case .threadFailed: .failed
             }
         }
@@ -989,15 +1003,19 @@ public enum NotchEventDetector {
             return (nextBadges, nil)
         }
 
-        // 1. Najwyższy priorytet: wątek właśnie przeszedł w stan wymagający inputu, akceptacji lub zgłosił błąd
+        // 1. Najwyższy priorytet: wątek właśnie przeszedł w stan wymagający akcji, inputu, akceptacji, osiągnął limit lub zgłosił błąd
         for thread in currentSnapshot.activeThreads {
             let oldBadge = prev[thread.id]
             guard oldBadge != thread.badge else { continue }
             switch thread.badge {
+            case .action:
+                return (nextBadges, NotchEventAlert(kind: .needsAction, thread: thread, triggeredAt: now))
             case .input:
                 return (nextBadges, NotchEventAlert(kind: .needsInput, thread: thread, triggeredAt: now))
             case .approval:
                 return (nextBadges, NotchEventAlert(kind: .needsApproval, thread: thread, triggeredAt: now))
+            case .limited:
+                return (nextBadges, NotchEventAlert(kind: .usageLimited, thread: thread, triggeredAt: now))
             case .failed:
                 return (nextBadges, NotchEventAlert(kind: .threadFailed, thread: thread, triggeredAt: now))
             default:
@@ -1540,5 +1558,36 @@ public enum CompletedFreshnessPolicy {
             }
         }
         return (primary, olderDone)
+    }
+}
+
+/// Stan bramki kursora i kliknięć używany poza wątkiem głównym, żeby unikać zbędnych hopów na MainActor.
+public struct PointerGateState: Sendable, Equatable {
+    public var combinedZone: CGRect
+    public var activeZoneMinY: CGFloat
+    public var mustTrackExit: Bool
+    public var hasTransientExpansion: Bool
+    public var isPinned: Bool
+
+    public init(
+        combinedZone: CGRect = .zero,
+        activeZoneMinY: CGFloat = 0,
+        mustTrackExit: Bool = false,
+        hasTransientExpansion: Bool = false,
+        isPinned: Bool = false
+    ) {
+        self.combinedZone = combinedZone
+        self.activeZoneMinY = activeZoneMinY
+        self.mustTrackExit = mustTrackExit
+        self.hasTransientExpansion = hasTransientExpansion
+        self.isPinned = isPinned
+    }
+
+    public func shouldTrackMove(at mouse: CGPoint) -> Bool {
+        mustTrackExit || (mouse.y >= activeZoneMinY && combinedZone.contains(mouse))
+    }
+
+    public var shouldHandleExternalClick: Bool {
+        hasTransientExpansion || isPinned
     }
 }

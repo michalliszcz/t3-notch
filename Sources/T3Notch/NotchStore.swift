@@ -27,13 +27,16 @@ final class NotchStore {
     var showOlderDoneSection: Bool = false
     var isScreenSleeping: Bool = false {
         didSet {
-            syncRemoteStreamSuspension()
+            guard oldValue != isScreenSleeping else { return }
+            syncSuspensionState()
+            onSleepStateChanged?()
         }
     }
     var isNotchHidden: Bool {
         didSet {
+            guard oldValue != isNotchHidden else { return }
             UserDefaults.standard.set(isNotchHidden, forKey: "t3notch.isHidden")
-            syncRemoteStreamSuspension()
+            syncSuspensionState()
             onVisibilityChanged?()
         }
     }
@@ -53,6 +56,7 @@ final class NotchStore {
     var dismissedUploadKeys: Set<String> = []
 
     var onVisibilityChanged: (() -> Void)?
+    var onSleepStateChanged: (() -> Void)?
     var onExpansionChanged: (() -> Void)?
 
     var isExpanded: Bool {
@@ -271,15 +275,31 @@ final class NotchStore {
             )
             self.remoteStream = stream
             stream.start()
-            syncRemoteStreamSuspension()
         }
 
-        refreshNow(forceUploads: true)
-        startAdaptiveLoop()
+        if isScreenSleeping || isNotchHidden {
+            watcher?.setPaused(true)
+            remoteStream?.setSuspended(true)
+        } else {
+            refreshNow(forceUploads: true)
+            startAdaptiveLoop()
+        }
     }
 
-    private func syncRemoteStreamSuspension() {
-        remoteStream?.setSuspended(isScreenSleeping || isNotchHidden)
+    private func syncSuspensionState() {
+        let suspended = isScreenSleeping || isNotchHidden
+        remoteStream?.setSuspended(suspended)
+        watcher?.setPaused(suspended)
+        if suspended {
+            loopTask?.cancel()
+            loopTask = nil
+        } else if watcher != nil {
+            watcher?.rebindMissingSources()
+            refreshNow(forceUploads: true)
+            if loopTask == nil {
+                startAdaptiveLoop()
+            }
+        }
     }
 
     private func handleRemoteConnectionChanged(_ connected: Bool) {
@@ -313,12 +333,15 @@ final class NotchStore {
 
     private func startAdaptiveLoop() {
         loopTask?.cancel()
+        guard !isScreenSleeping, !isNotchHidden else {
+            loopTask = nil
+            return
+        }
         loopTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
                 if self.isScreenSleeping || self.isNotchHidden {
-                    try? await Task.sleep(nanoseconds: 10_000_000_000)
-                    continue
+                    break
                 }
                 let checkDate = Date()
                 let hasSubMin = self.isExpanded && self.snapshot.hasSubMinuteTimers(at: checkDate)
@@ -326,7 +349,7 @@ final class NotchStore {
                 // DirectoryWatcher handles instant WAL updates; keep fallback safety polling gentle for battery.
                 let sleepNs: UInt64 = hasSubMin ? 1_000_000_000 : (idle ? 30_000_000_000 : 12_000_000_000)
                 try? await Task.sleep(nanoseconds: sleepNs)
-                guard !Task.isCancelled, !self.isScreenSleeping, !self.isNotchHidden else { continue }
+                guard !Task.isCancelled, !self.isScreenSleeping, !self.isNotchHidden else { break }
 
                 let current = Date()
                 if hasSubMin || current.timeIntervalSince(self.lastClockTick) >= 15.0 {
@@ -363,14 +386,11 @@ final class NotchStore {
 
     func presentEventAlert(_ alert: NotchEventAlert) {
         eventDismissTask?.cancel()
-        let wasExpanded = isExpanded
         performAnimatedStateChange(expanding: true) {
             activeEventAlert = alert
             isEventExpanded = true
         }
-        if !wasExpanded {
-            onExpansionChanged?()
-        }
+        onExpansionChanged?()
 
         let holdNs = UInt64(alert.kind.autoDismissSeconds * 1_000_000_000)
         eventDismissTask = Task { @MainActor [weak self] in
@@ -395,14 +415,11 @@ final class NotchStore {
 
     func clearEventBanner() {
         eventDismissTask?.cancel()
-        let was = isExpanded
         performAnimatedStateChange(expanding: false) {
             activeEventAlert = nil
             isEventExpanded = false
         }
-        if was != isExpanded {
-            onExpansionChanged?()
-        }
+        onExpansionChanged?()
     }
 
     // MARK: - Settle / Un-settle (1:1 z T3 Code, lokalnie oraz zdalnie przez SSH gdy połączony)

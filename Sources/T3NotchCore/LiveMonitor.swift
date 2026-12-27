@@ -43,6 +43,11 @@ public final class DirectoryWatcher {
     private var lastEmitTime: Date = .distantPast
     private let minInterval: TimeInterval = 0.35
     private let onChange: @MainActor () -> Void
+    public private(set) var isPaused: Bool = false
+
+    public var activeSourceCount: Int {
+        activeSources.count
+    }
 
     public init(
         urls: [URL],
@@ -59,7 +64,24 @@ public final class DirectoryWatcher {
         rebindMissingSources()
     }
 
+    public func setPaused(_ paused: Bool) {
+        guard isPaused != paused else { return }
+        isPaused = paused
+        if paused {
+            throttleTask?.cancel()
+            throttleTask = nil
+            for (_, src) in activeSources {
+                src.cancel()
+            }
+            activeSources.removeAll()
+            dynamicURLs.removeAll()
+        } else {
+            rebindMissingSources()
+        }
+    }
+
     public func rebindMissingSources() {
+        guard !isPaused else { return }
         for url in targetURLs where activeSources[url] == nil {
             bind(url: url)
         }
@@ -103,14 +125,14 @@ public final class DirectoryWatcher {
     }
 
     private func scheduleThrottledEmit() {
-        guard throttleTask == nil else { return }
+        guard !isPaused, throttleTask == nil else { return }
         let elapsed = Date().timeIntervalSince(lastEmitTime)
         let delaySec = elapsed >= minInterval ? 0.045 : max(0.05, minInterval - elapsed)
         let delayNs = UInt64(delaySec * 1_000_000_000)
 
         throttleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, !self.isPaused else { return }
             self.throttleTask = nil
             self.lastEmitTime = Date()
             self.rebindMissingSources()
@@ -119,6 +141,7 @@ public final class DirectoryWatcher {
     }
 
     public func stop() {
+        isPaused = false
         throttleTask?.cancel()
         throttleTask = nil
         for (_, src) in activeSources {

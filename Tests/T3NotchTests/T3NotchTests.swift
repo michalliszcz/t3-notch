@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import SQLite3
+import Synchronization
 import Testing
 @testable import T3NotchCore
 
@@ -1582,5 +1583,319 @@ struct T3NotchCoreTests {
         #expect(byId["t-cmd-unawaited"]?.badge == .done)
         #expect(byId["t-parent"]?.badge == .input)
         #expect(byId["t-child"] == nil)
+    }
+
+    private static func countOpenPipeFDs() -> Int {
+        var count = 0
+        for fd: Int32 in 0..<1024 {
+            var st = stat()
+            if fstat(fd, &st) == 0 && (st.st_mode & S_IFMT) == S_IFIFO {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    @Test func remoteStudioStreamDoesNotLeakPipeFileDescriptorsAcrossRepeatedSessions() async throws {
+        let sessionsCount = Mutex<Int>(0)
+        let targetSessions = 16
+
+        let stream = RemoteStudioStream(
+            host: "testhost",
+            initialBackoffSeconds: 0.005,
+            processBuilder: { _ in
+                sessionsCount.withLock { $0 += 1 }
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+                proc.arguments = []
+                return proc
+            },
+            onSnapshot: { _ in },
+            onConnectionStateChanged: { _ in }
+        )
+
+        let baselinePipes = Self.countOpenPipeFDs()
+        stream.start()
+
+        let deadline = Date().addingTimeInterval(10.0)
+        while sessionsCount.withLock({ $0 }) < targetSessions && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        stream.stop()
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        let executedSessions = sessionsCount.withLock { $0 }
+        #expect(executedSessions >= targetSessions)
+
+        let afterPipes = Self.countOpenPipeFDs()
+        // Bez jawnego zamykania końców Pipe + autoreleasepool 16 sesji wyciekało >=16-32 PIPE FD.
+        #expect(afterPipes - baselinePipes <= 2, "Wykryto wyciek PIPE FD: przed=\(baselinePipes), po=\(afterPipes), sesje=\(executedSessions)")
+    }
+
+    @Test func humanizeModelMapsT3Code018Models() {
+        #expect(T3DatabaseReader.humanizeModel("gpt-6.3-astra") == "GPT-6.3 Astra")
+        #expect(T3DatabaseReader.humanizeModel("gpt-6.2-astra") == "GPT-6.2 Astra")
+        #expect(T3DatabaseReader.humanizeModel("gpt-6.2-sol") == "GPT-6.2 Sol")
+        #expect(T3DatabaseReader.humanizeModel("gpt-6.1-terra") == "GPT-6.1 Terra")
+        #expect(T3DatabaseReader.humanizeModel("gpt-6.1-sol") == "GPT-6.1 Sol")
+        #expect(T3DatabaseReader.humanizeModel("gpt-6-astra") == "GPT-6 Astra")
+        #expect(T3DatabaseReader.humanizeModel("gpt-6-luna") == "GPT-6 Luna")
+        #expect(T3DatabaseReader.humanizeModel("gemini-helium") == "Gemini Helium")
+        #expect(T3DatabaseReader.humanizeModel("gemini-pro-orchestrator-neon") == "Orchestrator Neon")
+        #expect(T3DatabaseReader.humanizeModel("gemini-pro-orchestrator") == "Orchestrator")
+    }
+
+    @Test func sqliteAndDesktopReadersHandleNeedsUserActionAndStrictLimitedCondition() throws {
+        // 1. SQLite: needsUserAction + ścisły warunek limitRecovery.runId == currentRunId
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3db-018-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        try "env-studio-018".write(to: tmp.appendingPathComponent("environment-id"), atomically: true, encoding: .utf8)
+        let dbPath = tmp.appendingPathComponent("statev2.sqlite").path
+
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+
+        let schema = """
+        CREATE TABLE projection_projects (project_id TEXT, title TEXT, deleted_at TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT,
+            deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT, thread_id TEXT, ordinal INTEGER, status TEXT,
+            requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads (
+            provider_thread_id TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runtime_requests (
+            thread_id TEXT, kind TEXT, status TEXT, resolved_at TEXT, created_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+            run_id TEXT, ordinal INTEGER, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+        );
+
+        INSERT INTO projection_projects VALUES ('p1', 'Studio', NULL);
+
+        INSERT INTO orchestration_v2_projection_provider_threads VALUES
+            ('pt-action', '{"pendingBackgroundTasks":[{"taskId":"bg-1","description":"Zaloguj się w Safari","needsUserAction":true}]}'),
+            ('pt-wait', '{"pendingBackgroundTasks":[{"taskId":"bg-2","description":"Czeka na build","awaited":true,"needsUserAction":false}]}');
+
+        INSERT INTO orchestration_v2_projection_threads VALUES
+            ('t-action', 'p1', 'Browser login needed', '2026-12-27T17:00:00Z', NULL, NULL, 'pt-action',
+             '{"modelSelection":{"model":"gpt-6.3-astra"},"lineage":{"parentThreadId":null}}'),
+            ('t-wait', 'p1', 'Normal background wait', '2026-12-27T16:59:00Z', NULL, NULL, 'pt-wait',
+             '{"modelSelection":{"model":"gemini-pro-orchestrator-neon"},"lineage":{"parentThreadId":null}}'),
+            ('t-limited-live', 'p1', 'Current run hit usage limit', '2026-12-27T16:58:00Z', NULL, NULL, NULL,
+             '{"limitRecovery":{"runId":"r-lim-cur","resetAt":"2026-12-27T18:00:00Z"},"lineage":{"parentThreadId":null}}'),
+            ('t-stale-limit-completed', 'p1', 'Historical limit recovery completed', '2026-12-27T16:57:00Z', NULL, NULL, NULL,
+             '{"limitRecovery":{"runId":"r-old-25","resetAt":"2026-11-25T17:10:00Z"},"lineage":{"parentThreadId":null}}'),
+            ('t-stale-limit-failed', 'p1', 'Historical limit recovery other failed run', '2026-12-27T16:56:00Z', NULL, NULL, NULL,
+             '{"limitRecovery":{"runId":"r-old-10","resetAt":"2026-11-25T17:10:00Z"},"lineage":{"parentThreadId":null}}'),
+            ('t-limited-settled', 'p1', 'Settled limited thread', '2026-12-27T16:55:00Z', NULL, NULL, NULL,
+             '{"settledOverride":"settled","limitRecovery":{"runId":"r-lim-set","resetAt":"2026-12-27T18:00:00Z"},"lineage":{"parentThreadId":null}}'),
+            ('t-limited-with-req', 'p1', 'Failed limited with pending request', '2026-12-27T16:54:00Z', NULL, NULL, NULL,
+             '{"limitRecovery":{"runId":"r-lim-req","resetAt":"2026-12-27T18:00:00Z"},"lineage":{"parentThreadId":null}}');
+
+        INSERT INTO orchestration_v2_projection_runs VALUES
+            ('r-act', 't-action', 1, 'completed', '2026-12-27T16:50:00Z', '2026-12-27T16:51:00Z', '{}'),
+            ('r-wait', 't-wait', 1, 'completed', '2026-12-27T16:50:00Z', '2026-12-27T16:51:00Z', '{}'),
+            ('r-lim-cur', 't-limited-live', 2, 'failed', '2026-12-27T16:50:00Z', '2026-12-27T16:52:00Z', '{}'),
+            ('r-old-64', 't-stale-limit-completed', 64, 'completed', '2026-12-27T16:50:00Z', '2026-12-27T16:52:00Z', '{}'),
+            ('r-new-11', 't-stale-limit-failed', 11, 'failed', '2026-12-27T16:50:00Z', '2026-12-27T16:52:00Z', '{}'),
+            ('r-lim-set', 't-limited-settled', 1, 'failed', '2026-12-27T16:50:00Z', '2026-12-27T16:52:00Z', '{}'),
+            ('r-lim-req', 't-limited-with-req', 1, 'failed', '2026-12-27T16:50:00Z', '2026-12-27T16:52:00Z', '{}');
+
+        INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+            ('t-limited-with-req', 'user_input', 'pending', NULL, '2026-12-27T16:54:00Z', '{}');
+        """
+        #expect(sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK)
+
+        let now = T3DatabaseReader.parseISODate("2026-12-27T17:05:00Z")!
+        let reader = T3DatabaseReader(userDataDir: tmp)
+        let res = reader.readThreads(now: now)
+        let activeById = Dictionary(uniqueKeysWithValues: res.active.map { ($0.id, $0) })
+
+        #expect(activeById["t-action"]?.badge == .action)
+        #expect(activeById["t-action"]?.badge.needsUserAttention == true)
+        #expect(activeById["t-action"]?.badge.sortRank == 1)
+        #expect(activeById["t-action"]?.modelLabel == "GPT-6.3 Astra")
+        #expect(activeById["t-action"]?.activeDetail == "Zaloguj się w Safari")
+
+        #expect(activeById["t-wait"]?.badge == .waiting)
+        #expect(activeById["t-wait"]?.modelLabel == "Orchestrator Neon")
+
+        #expect(activeById["t-limited-live"]?.badge == .limited)
+        #expect(activeById["t-limited-live"]?.badge.needsUserAttention == true)
+
+        #expect(activeById["t-stale-limit-completed"]?.badge == .done)
+        #expect(activeById["t-stale-limit-failed"]?.badge == .failed)
+        #expect(activeById["t-limited-with-req"]?.badge == .input)
+        #expect(res.recentCompleted.contains { $0.id == "t-limited-settled" && $0.badge == .done })
+
+        // Auto-alert w NotchEventDetector dla przejścia na .action i .limited
+        let workingAction = T3ThreadSummary(
+            id: "t-action", environmentId: "env-studio-018", title: "Browser login needed",
+            projectTitle: "Studio", modelLabel: "GPT-6.3 Astra", badge: .working,
+            startedAt: now, updatedAt: now, activeDetail: nil, backgroundTaskCount: 0, isSettled: false
+        )
+        let (badges0, _) = NotchEventDetector.detectTransition(
+            previousBadges: nil,
+            currentSnapshot: DashboardSnapshot(capturedAt: now, activeThreads: [workingAction]),
+            now: now
+        )
+        let (_, actionAlert) = NotchEventDetector.detectTransition(
+            previousBadges: badges0,
+            currentSnapshot: DashboardSnapshot(capturedAt: now.addingTimeInterval(5), activeThreads: [try #require(activeById["t-action"])]),
+            now: now.addingTimeInterval(5)
+        )
+        #expect(actionAlert?.kind == .needsAction)
+        #expect(actionAlert?.thread.id == "t-action")
+
+        let (_, limitedAlert) = NotchEventDetector.detectTransition(
+            previousBadges: ["t-limited-live": .working],
+            currentSnapshot: DashboardSnapshot(capturedAt: now.addingTimeInterval(5), activeThreads: [try #require(activeById["t-limited-live"])]),
+            now: now.addingTimeInterval(5)
+        )
+        #expect(limitedAlert?.kind == .usageLimited)
+        #expect(limitedAlert?.thread.id == "t-limited-live")
+
+        // 2. Desktop cache (IndexedDB): needsUserAction + lastErrorClass == "usage_limit"
+        let shellObj: [String: Any] = [
+            "environmentId": "env-book-018",
+            "snapshot": [
+                "projects": [["id": "p1", "title": "Book"]],
+                "threads": [
+                    [
+                        "id": "d-action",
+                        "projectId": "p1",
+                        "title": "Action in desktop cache",
+                        "status": "completed",
+                        "updatedAt": "2026-12-27T17:00:00Z",
+                        "pendingBackgroundTasks": [
+                            ["taskId": "bg-a", "description": "Potwierdź logowanie", "needsUserAction": true],
+                        ],
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "d-limited",
+                        "projectId": "p1",
+                        "title": "Usage limit hit",
+                        "status": "failed",
+                        "lastErrorClass": "usage_limit",
+                        "lastError": "Weekly quota exhausted",
+                        "updatedAt": "2026-12-27T16:59:00Z",
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "d-failed-other",
+                        "projectId": "p1",
+                        "title": "Normal failure",
+                        "status": "failed",
+                        "lastErrorClass": "provider_error",
+                        "updatedAt": "2026-12-27T16:58:00Z",
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "d-completed-with-old-error-class",
+                        "projectId": "p1",
+                        "title": "Recovered after limit",
+                        "status": "completed",
+                        "lastErrorClass": "usage_limit",
+                        "updatedAt": "2026-12-27T16:57:00Z",
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                    [
+                        "id": "d-limited-with-req",
+                        "projectId": "p1",
+                        "title": "Limited with pending approval",
+                        "status": "failed",
+                        "lastErrorClass": "usage_limit",
+                        "pendingRuntimeRequest": ["kind": "command"],
+                        "updatedAt": "2026-12-27T16:56:00Z",
+                        "lineage": ["parentThreadId": NSNull()],
+                    ],
+                ],
+            ],
+        ]
+        let shellData = try JSONSerialization.data(withJSONObject: shellObj)
+        let parsed = try #require(T3DesktopCacheReader.parseShellSnapshot(
+            from: shellData,
+            expectedEnvironmentId: "env-book-018",
+            now: now
+        ))
+        let desktopById = Dictionary(uniqueKeysWithValues: parsed.snapshot.activeThreads.map { ($0.id, $0) })
+
+        #expect(desktopById["d-action"]?.badge == .action)
+        #expect(desktopById["d-action"]?.activeDetail == "Potwierdź logowanie")
+        #expect(desktopById["d-limited"]?.badge == .limited)
+        #expect(desktopById["d-limited"]?.activeDetail == "Weekly quota exhausted")
+        #expect(desktopById["d-failed-other"]?.badge == .failed)
+        #expect(desktopById["d-completed-with-old-error-class"]?.badge == .done)
+        #expect(desktopById["d-limited-with-req"]?.badge == .approval)
+    }
+
+    @MainActor
+    @Test func directoryWatcherPausesAndResumesKqueueSources() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("t3watch-pause-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let targetFile = tmp.appendingPathComponent("state.txt")
+        try "init".write(to: targetFile, atomically: true, encoding: .utf8)
+
+        var emitCount = 0
+        let watcher = DirectoryWatcher(urls: [tmp, targetFile]) {
+            emitCount += 1
+        }
+        defer { watcher.stop() }
+
+        #expect(!watcher.isPaused)
+        #expect(watcher.activeSourceCount == 2)
+
+        watcher.setPaused(true)
+        #expect(watcher.isPaused)
+        #expect(watcher.activeSourceCount == 0)
+
+        // Zapis podczas pauzy nie może wyzwolić kqueue ani callbacku onChange
+        try "during-pause".write(to: targetFile, atomically: false, encoding: .utf8)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        #expect(emitCount == 0)
+
+        watcher.setPaused(false)
+        #expect(!watcher.isPaused)
+        #expect(watcher.activeSourceCount == 2)
+
+        try "after-resume".write(to: targetFile, atomically: false, encoding: .utf8)
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(emitCount >= 1)
+    }
+
+    @Test func pointerGateStateGatesExternalClicksAndMoveZones() {
+        var gate = PointerGateState(
+            combinedZone: CGRect(x: 400, y: 800, width: 500, height: 300),
+            activeZoneMinY: 1050,
+            mustTrackExit: false,
+            hasTransientExpansion: false,
+            isPinned: false
+        )
+
+        #expect(!gate.shouldHandleExternalClick)
+        #expect(!gate.shouldTrackMove(at: CGPoint(x: 500, y: 900)))
+        #expect(gate.shouldTrackMove(at: CGPoint(x: 500, y: 1060)))
+        #expect(!gate.shouldTrackMove(at: CGPoint(x: 100, y: 1060)))
+
+        gate.mustTrackExit = true
+        #expect(gate.shouldTrackMove(at: CGPoint(x: 10, y: 10)))
+
+        gate.hasTransientExpansion = true
+        #expect(gate.shouldHandleExternalClick)
+
+        gate.hasTransientExpansion = false
+        gate.isPinned = true
+        #expect(gate.shouldHandleExternalClick)
     }
 }
