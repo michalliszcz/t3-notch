@@ -1237,6 +1237,7 @@ struct T3NotchCoreTests {
             projectMode: "showcase",
             startedAt: now.addingTimeInterval(-60)
         )
+        #expect(UploadPipelineStep.prepare.shortLabel == "Finder")
         #expect(!encoding.isCompleted)
         #expect(encoding.resolvedBunnyURL?.absoluteString == "https://dash.bunny.net/stream/100001/library/overview?vid=11111111-2222-3333-4444-555555555555")
         #expect(encoding.action(for: .prepare) == .revealFile(path: "/tmp/Launch_Film_v1.mp4"))

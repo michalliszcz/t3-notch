@@ -384,7 +384,7 @@ public enum UploadPipelineStep: Int, Sendable, Equatable, CaseIterable {
 
     public var shortLabel: String {
         switch self {
-        case .prepare: "QA"
+        case .prepare: "Finder"
         case .upload: "Upload"
         case .encode: "Encode"
         case .finalize: L10n.pick("Finish", pl: "Finał")

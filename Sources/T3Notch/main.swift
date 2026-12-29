@@ -158,7 +158,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.15"
+    static let version = "0.3.16"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
