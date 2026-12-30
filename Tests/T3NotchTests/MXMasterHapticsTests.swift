@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.hid
 import Testing
 @testable import T3NotchCore
 
@@ -62,6 +63,69 @@ struct MXMasterHapticsTests {
 
         let missingResp: [UInt8] = [0x11, 0xFF, 0x00, 0x0A, 0x00]
         #expect(MX4HIDPPProtocol.featureIndexFromRootResponse(missingResp) == nil)
+    }
+
+    @Test func unrelatedLongReportCannotStandInForTheHapticFeature() {
+        let otherFeature: [UInt8] = [0x11, 0xFF, 0x07, 0x0A, 0x0B, 0x00, 0x00]
+        let otherCommand: [UInt8] = [0x11, 0xFF, 0x00, 0x1A, 0x0B, 0x00, 0x00]
+        #expect(MX4HIDPPProtocol.featureIndexFromRootResponse(otherFeature) == nil)
+        #expect(MX4HIDPPProtocol.featureIndexFromRootResponse(otherCommand) == nil)
+    }
+
+    @Test func deniedOrUndecidedInputMonitoringDoesNotOpenProtectedDevices() {
+        for access in [kIOHIDAccessTypeDenied, kIOHIDAccessTypeUnknown] {
+            var opens = 0
+            let status = HapticDeviceStatus.openFailure(protected: true, access: access) {
+                opens += 1
+                return kIOReturnSuccess
+            }
+            #expect(opens == 0)
+            #expect(status == .inputMonitoringRequired)
+            #expect(status?.diagnostic == "input_monitoring_required")
+            #expect(status != .notDetected)
+        }
+    }
+
+    @Test func grantedAccessAndUnprotectedReceiverCanOpen() {
+        var opens = 0
+        for (protected, access) in [(true, kIOHIDAccessTypeGranted), (false, kIOHIDAccessTypeDenied)] {
+            let failure = HapticDeviceStatus.openFailure(protected: protected, access: access) {
+                opens += 1
+                return kIOReturnSuccess
+            }
+            #expect(failure == nil)
+        }
+        #expect(opens == 2)
+    }
+
+    @Test func driverAccessErrorsRemainDistinctFromDisconnectedMouse() {
+        // A missing protection property must not turn a real 0xe00002e2 into "no mouse".
+        for code in [kIOReturnNotPermitted, kIOReturnNotPrivileged] {
+            let failure = HapticDeviceStatus.openFailure(protected: false, access: kIOHIDAccessTypeDenied) { code }
+            #expect(failure == .inputMonitoringRequired)
+            let afterGrant = HapticDeviceStatus.openFailure(protected: true, access: kIOHIDAccessTypeGranted) { code }
+            #expect(afterGrant == .restartRequired)
+        }
+        let busy = HapticDeviceStatus.openFailure(protected: true, access: kIOHIDAccessTypeGranted) { kIOReturnBusy }
+        #expect(busy == .notResponding)
+    }
+
+    @Test func onlyMatchingHIDResponsesCanConfirmPlayback() {
+        let request = MX4HIDPPProtocol.makeLongReport(deviceIndex: 2, featureIndex: 11, function: 4, params: [5])
+        let reply: [UInt8] = [0x11, 2, 11, 0x4A, 0]
+        #expect(MX4HIDPPProtocol.matches(reply, request: request))
+        for index in 0...3 {
+            var unrelated = reply
+            unrelated[index] ^= 1
+            #expect(!MX4HIDPPProtocol.matches(unrelated, request: request))
+        }
+        let error: [UInt8] = [0x11, 2, 0xFF, 11, 0x4A, 2]
+        #expect(MX4HIDPPProtocol.matches(error, request: request))
+        #expect(MX4HIDPPProtocol.isErrorResponse(error))
+        #expect(!MX4HIDPPProtocol.matches([0x11, 2, 0xFF, 11, 0x4B, 2], request: request))
+        #expect(!MX4HIDPPProtocol.matches(Array(error.prefix(5)), request: request))
+        #expect(!MX4HIDPPProtocol.matches([], request: request))
+        #expect(!MX4HIDPPProtocol.matches(reply, request: []))
     }
 
     @Test func cooldownGatePreventsRapidDuplicatePulses() {

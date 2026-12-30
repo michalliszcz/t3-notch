@@ -234,27 +234,51 @@ struct NotchSettingsView: View {
             Toggle(L10n.pick("Mouse haptics", pl: "Haptyka myszki"), isOn: $store.isMX4HapticsEnabled)
             waveformPicker(L10n.pick("Decision or attention", pl: "Decyzja lub uwaga"), selection: $store.decisionHapticWaveform)
             waveformPicker(L10n.pick("Thread completed", pl: "Ukończony wątek"), selection: $store.completedHapticWaveform)
-            HStack {
-                Text(store.isCheckingMouse ? L10n.pick("Checking mouse…", pl: "Sprawdzam myszkę…")
-                     : store.detectedHapticDeviceName ?? L10n.pick("No haptic mouse detected", pl: "Nie wykryto myszki z haptyką"))
+            if store.hapticStatus == .inputMonitoringRequired {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(store.hapticStatusText, systemImage: "lock")
+                        .fontWeight(.medium)
+                    Text(L10n.pick(
+                        "Turn on T3 Notch. If it’s missing, click + and select it in Applications. Reopen the app if macOS asks.",
+                        pl: "Włącz T3 Notch na liście. Jeśli go brakuje, dodaj go przyciskiem + z Aplikacji. Otwórz ponownie, gdy macOS o to poprosi."
+                    ))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button(L10n.pick("Check again", pl: "Sprawdź ponownie"), systemImage: "arrow.clockwise") {
-                    store.refreshDetectedHapticDevice()
+                    .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(store.inputMonitoringButtonTitle) { store.openInputMonitoringSettings() }
+                        Button(L10n.pick("Check again", pl: "Sprawdź ponownie")) { store.refreshDetectedHapticDevice() }
+                            .disabled(store.isCheckingMouse)
+                    }
                 }
-                .labelStyle(.iconOnly)
-                .disabled(store.isCheckingMouse)
-                Button(L10n.pick("Test vibration", pl: "Testuj wibrację")) {
-                    store.testHaptic()
+                .padding(.vertical, 3)
+            } else {
+                HStack {
+                    Text(store.hapticStatusText)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n.pick("Check again", pl: "Sprawdź ponownie"), systemImage: "arrow.clockwise") {
+                        store.refreshDetectedHapticDevice()
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(store.isCheckingMouse)
+                    Button(L10n.pick("Test vibration", pl: "Testuj wibrację")) {
+                        store.testHaptic()
+                    }
+                    .disabled(store.isCheckingMouse || store.hapticStatus?.device == nil)
                 }
-                .disabled(store.isCheckingMouse || store.detectedHapticDeviceName == nil)
             }
         } header: {
             Text("Logitech")
         } footer: {
-            Text(L10n.pick("Haptics work independently of banners.", pl: "Wibracje działają niezależnie od banerów."))
+            if store.hapticStatus != .inputMonitoringRequired {
+                Text(L10n.pick("Haptics work independently of banners.", pl: "Wibracje działają niezależnie od banerów."))
+            }
         }
         .onAppear { store.refreshDetectedHapticDevice() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            store.refreshDetectedHapticDevice()
+        }
     }
 
     private func waveformPicker(_ label: String, selection: Binding<MX4HapticWaveform?>) -> some View {

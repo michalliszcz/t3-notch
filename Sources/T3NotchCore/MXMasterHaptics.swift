@@ -124,8 +124,19 @@ public enum MX4HIDPPProtocol {
         report.count > 2 && report[2] == 0xFF
     }
 
+    /// Other HID++ clients can send reports on the same connection. Only accept this conversation.
+    static func matches(_ report: [UInt8], request: [UInt8]) -> Bool {
+        guard request.count >= 4, report.count >= 5,
+              report[0] == longReportID, report[1] == request[1] else { return false }
+        if isErrorResponse(report) {
+            return report.count >= 6 && report[3] == request[2] && report[4] == request[3]
+        }
+        return report[2] == request[2] && report[3] == request[3]
+    }
+
     public static func featureIndexFromRootResponse(_ report: [UInt8]) -> UInt8? {
-        guard report.count > 4, !isErrorResponse(report), report[4] != 0 else {
+        guard report.count > 4, report[0] == longReportID, report[2] == 0,
+              report[3] >> 4 == 0, report[4] != 0 else {
             return nil
         }
         return report[4]
@@ -165,10 +176,49 @@ public struct DetectedHapticDevice: Sendable, Equatable {
     }
 }
 
-/// Stan pojedynczej, krótkotrwałej sesji HID++ (żyje wyłącznie na jednym wątku i jednym CFRunLoop).
+public enum HapticDeviceStatus: Equatable, Sendable {
+    case ready(DetectedHapticDevice)
+    case inputMonitoringRequired
+    case restartRequired
+    case notDetected
+    case notResponding
+
+    public var device: DetectedHapticDevice? {
+        if case .ready(let device) = self { return device }
+        return nil
+    }
+
+    public var diagnostic: String {
+        switch self {
+        case .ready: "ready"
+        case .inputMonitoringRequired: "input_monitoring_required"
+        case .restartRequired: "restart_required"
+        case .notDetected: "not_connected"
+        case .notResponding: "no_reply"
+        }
+    }
+
+    /// Opening a protected HID device may itself trigger a system request. Only the user's
+    /// explicit action in Settings should request access. A Bolt interface may be unprotected.
+    static func openFailure(
+        protected: Bool, access: IOHIDAccessType, open: () -> IOReturn
+    ) -> Self? {
+        if protected && access != kIOHIDAccessTypeGranted { return .inputMonitoringRequired }
+        switch open() {
+        case kIOReturnSuccess: return nil
+        case kIOReturnNotPermitted, kIOReturnNotPrivileged:
+            return access == kIOHIDAccessTypeGranted ? .restartRequired : .inputMonitoringRequired
+        default: return .notResponding
+        }
+    }
+}
+
+/// One callback and its stable input buffer live on a single CFRunLoop until the device closes.
 private final class SingleCallHIDBox {
+    var request: [UInt8] = []
     var lastReport: [UInt8]?
-    var reportBuffer = [UInt8](repeating: 0, count: 64)
+    let reportBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+    deinit { reportBuffer.deallocate() }
 }
 
 /// Bezpośredni kontroler haptyki Logitech (MX Master 4 i inne modele z HID++ 0x19B0, BLE + Logi Bolt).
@@ -183,39 +233,53 @@ public final class MXMasterHapticsController: @unchecked Sendable {
         self.cooldownGate = HapticCooldownGate(minInterval: minInterval)
     }
 
-    public func trigger(for kind: NotchEventAlert.Kind, config: HapticFeedbackConfig) {
+    public func trigger(
+        for kind: NotchEventAlert.Kind, config: HapticFeedbackConfig,
+        completion: @escaping @Sendable (HapticDeviceStatus) -> Void = { _ in }
+    ) {
         guard let waveform = config.waveform(for: kind) else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            guard self.cooldownGate.shouldTrigger(at: Date()) else { return }
-            _ = self.playInFreshSession(waveform: waveform)
+            var gate = self.cooldownGate
+            guard gate.shouldTrigger(at: Date()) else { return }
+            let result = self.resolveAndOptionallyPlay(waveform: waveform)
+            if result.device != nil { self.cooldownGate = gate }
+            completion(result)
         }
     }
 
-    public func playAsync(waveform: MX4HapticWaveform) {
+    public func playAsync(
+        waveform: MX4HapticWaveform,
+        completion: @escaping @Sendable (HapticDeviceStatus) -> Void = { _ in }
+    ) {
         queue.async { [weak self] in
-            _ = self?.playInFreshSession(waveform: waveform)
+            guard let self else { return }
+            completion(self.resolveAndOptionallyPlay(waveform: waveform))
         }
+    }
+
+    public func probeStatus(completion: @escaping @Sendable (HapticDeviceStatus) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            completion(self.resolveAndOptionallyPlay(waveform: nil))
+        }
+    }
+
+    public func statusSync(playing waveform: MX4HapticWaveform? = nil) -> HapticDeviceStatus {
+        queue.sync { resolveAndOptionallyPlay(waveform: waveform) }
     }
 
     @discardableResult
     public func playSync(waveform: MX4HapticWaveform) -> Bool {
-        queue.sync {
-            playInFreshSession(waveform: waveform)
-        }
+        statusSync(playing: waveform).device != nil
     }
 
     public func probeDeviceName(completion: @escaping @Sendable (String?) -> Void) {
-        queue.async { [weak self] in
-            let detected = self?.probeInFreshSession()
-            completion(detected?.name)
-        }
+        probeStatus { completion($0.device?.name) }
     }
 
     public func probeDeviceSync() -> DetectedHapticDevice? {
-        queue.sync {
-            probeInFreshSession()
-        }
+        statusSync().device
     }
 
     public func stop() {
@@ -225,25 +289,6 @@ public final class MXMasterHapticsController: @unchecked Sendable {
     }
 
     // MARK: - Krótkotrwała sesja HID++ na bieżącym CFRunLoop (wyłącznie na `queue`)
-
-    private func withHIDDevices(_ body: (Set<IOHIDDevice>, CFRunLoop) -> Bool) -> Bool {
-        guard let runLoop = CFRunLoopGetCurrent() else { return false }
-        let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        let matching: [String: Any] = [
-            kIOHIDVendorIDKey: MX4HIDPPProtocol.vendorID,
-        ]
-        IOHIDManagerSetDeviceMatching(mgr, matching as CFDictionary)
-        guard IOHIDManagerOpen(mgr, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
-            return false
-        }
-        defer {
-            IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
-        }
-        guard let devices = IOHIDManagerCopyDevices(mgr) as? Set<IOHIDDevice>, !devices.isEmpty else {
-            return false
-        }
-        return body(devices, runLoop)
-    }
 
     private func sendAndWait(
         device: IOHIDDevice,
@@ -260,6 +305,7 @@ public final class MXMasterHapticsController: @unchecked Sendable {
             function: function,
             params: params
         )
+        box.request = packet
         box.lastReport = nil
         let status = IOHIDDeviceSetReport(
             device,
@@ -311,84 +357,73 @@ public final class MXMasterHapticsController: @unchecked Sendable {
         return "Logitech (0x\(String(productID, radix: 16).uppercased()))"
     }
 
-    private func resolveAndOptionallyPlay(waveform: MX4HapticWaveform?) -> DetectedHapticDevice? {
-        var found: DetectedHapticDevice? = nil
-        let hi = UInt8((MX4HIDPPProtocol.hapticFeatureID >> 8) & 0xFF)
-        let lo = UInt8(MX4HIDPPProtocol.hapticFeatureID & 0xFF)
+    private func resolveAndOptionallyPlay(waveform: MX4HapticWaveform?) -> HapticDeviceStatus {
+        guard let runLoop = CFRunLoopGetCurrent() else { return .notResponding }
+        // Enumerate without opening every Logitech keyboard and mouse for input.
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, 0)
+        IOHIDManagerSetDeviceMatching(manager, [kIOHIDVendorIDKey: MX4HIDPPProtocol.vendorID] as CFDictionary)
+        defer { withExtendedLifetime(manager) {} }
+        guard let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return .notDetected }
+        let access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
+        var failure: HapticDeviceStatus = .notDetected
 
-        _ = withHIDDevices { devices, runLoop in
-            for dev in sortedCandidates(devices) {
-                guard IOHIDDeviceOpen(dev, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
+        for dev in sortedCandidates(devices) {
+            let pid = IOHIDDeviceGetProperty(dev, kIOHIDProductIDKey as CFString) as? Int ?? 0
+            let isMouse = IOHIDDeviceConformsTo(dev, UInt32(kHIDPage_GenericDesktop), UInt32(kHIDUsage_GD_Mouse))
+            guard isMouse || MX4HIDPPProtocol.boltReceiverProductIDs.contains(pid)
+                    || pid == MX4HIDPPProtocol.mxMaster4ProductID else { continue }
+            let requiresAccess = IOHIDDeviceGetProperty(dev, "RequiresTCCAuthorization" as CFString) as? Bool == true
+            if let error = HapticDeviceStatus.openFailure(protected: requiresAccess, access: access, open: {
+                IOHIDDeviceOpen(dev, 0)
+            }) {
+                if failure == .notDetected || error == .inputMonitoringRequired { failure = error }
+                continue
+            }
+            let box = SingleCallHIDBox()
+            IOHIDDeviceScheduleWithRunLoop(dev, runLoop, CFRunLoopMode.defaultMode.rawValue)
+            let ctx = Unmanaged.passUnretained(box).toOpaque()
+            IOHIDDeviceRegisterInputReportCallback(dev, box.reportBuffer, 64, { context, result, _, _, reportID, report, length in
+                guard let context, result == kIOReturnSuccess, length >= 5, length <= 64,
+                      reportID == CFIndex(MX4HIDPPProtocol.longReportID) || report[0] == MX4HIDPPProtocol.longReportID else { return }
+                let state = Unmanaged<SingleCallHIDBox>.fromOpaque(context).takeUnretainedValue()
+                let bytes = Array(UnsafeBufferPointer(start: report, count: length))
+                if state.lastReport == nil, MX4HIDPPProtocol.matches(bytes, request: state.request) {
+                    state.lastReport = bytes
+                }
+            }, ctx)
+            defer {
+                IOHIDDeviceUnscheduleFromRunLoop(dev, runLoop, CFRunLoopMode.defaultMode.rawValue)
+                IOHIDDeviceClose(dev, 0)
+                withExtendedLifetime(box) {}
+            }
+
+            let preferredSlot = (lastKnownDevice?.productID == pid) ? lastKnownDevice?.deviceIndex : nil
+            let feature = MX4HIDPPProtocol.hapticFeatureID
+            for index in MX4HIDPPProtocol.candidateDeviceIndices(productID: pid, preferredSlot: preferredSlot) {
+                guard let reply = sendAndWait(
+                    device: dev, box: box, deviceIndex: index, featureIndex: 0, function: 0,
+                    params: [UInt8(feature >> 8), UInt8(feature & 0xFF)]
+                ) else {
+                    if pid == MX4HIDPPProtocol.mxMaster4ProductID && failure == .notDetected { failure = .notResponding }
                     continue
                 }
-                let box = SingleCallHIDBox()
-                IOHIDDeviceScheduleWithRunLoop(dev, runLoop, CFRunLoopMode.defaultMode.rawValue)
-                let ctx = Unmanaged.passUnretained(box).toOpaque()
-                IOHIDDeviceRegisterInputReportCallback(dev, &box.reportBuffer, box.reportBuffer.count, { context, _, _, _, reportID, report, reportLength in
-                    guard let context else { return }
-                    let state = Unmanaged<SingleCallHIDBox>.fromOpaque(context).takeUnretainedValue()
-                    let bytes = Array(UnsafeBufferPointer(start: report, count: reportLength))
-                    if reportID == CFIndex(MX4HIDPPProtocol.longReportID) || bytes.first == MX4HIDPPProtocol.longReportID {
-                        state.lastReport = bytes
+                guard let featureIndex = MX4HIDPPProtocol.featureIndexFromRootResponse(reply) else { continue }
+                let device = DetectedHapticDevice(
+                    name: deviceDisplayName(dev, productID: pid), productID: pid,
+                    deviceIndex: index, hapticFeatureIndex: featureIndex
+                )
+                lastKnownDevice = device
+                if let waveform {
+                    guard let response = sendAndWait(
+                        device: dev, box: box, deviceIndex: index, featureIndex: featureIndex,
+                        function: MX4HIDPPProtocol.playFunction, params: [waveform.rawValue]
+                    ), !MX4HIDPPProtocol.isErrorResponse(response) else {
+                        return .notResponding
                     }
-                }, ctx)
-
-                defer {
-                    IOHIDDeviceUnscheduleFromRunLoop(dev, runLoop, CFRunLoopMode.defaultMode.rawValue)
-                    IOHIDDeviceClose(dev, IOOptionBits(kIOHIDOptionsTypeNone))
                 }
-
-                let pid = IOHIDDeviceGetProperty(dev, kIOHIDProductIDKey as CFString) as? Int ?? 0
-                let preferredSlot = (lastKnownDevice?.productID == pid) ? lastKnownDevice?.deviceIndex : nil
-                let indices = MX4HIDPPProtocol.candidateDeviceIndices(productID: pid, preferredSlot: preferredSlot)
-
-                for devIdx in indices {
-                    guard let resp = sendAndWait(
-                        device: dev,
-                        box: box,
-                        deviceIndex: devIdx,
-                        featureIndex: 0x00,
-                        function: 0x00,
-                        params: [hi, lo]
-                    ), let featIdx = MX4HIDPPProtocol.featureIndexFromRootResponse(resp) else {
-                        continue
-                    }
-
-                    let detected = DetectedHapticDevice(
-                        name: deviceDisplayName(dev, productID: pid),
-                        productID: pid,
-                        deviceIndex: devIdx,
-                        hapticFeatureIndex: featIdx
-                    )
-                    lastKnownDevice = detected
-
-                    if let wf = waveform {
-                        guard let playResp = sendAndWait(
-                            device: dev,
-                            box: box,
-                            deviceIndex: devIdx,
-                            featureIndex: featIdx,
-                            function: MX4HIDPPProtocol.playFunction,
-                            params: [wf.rawValue]
-                        ), !MX4HIDPPProtocol.isErrorResponse(playResp) else {
-                            continue
-                        }
-                    }
-
-                    found = detected
-                    return true
-                }
+                return .ready(device)
             }
-            return false
         }
-        return found
-    }
-
-    private func playInFreshSession(waveform: MX4HapticWaveform) -> Bool {
-        resolveAndOptionallyPlay(waveform: waveform) != nil
-    }
-
-    private func probeInFreshSession() -> DetectedHapticDevice? {
-        resolveAndOptionallyPlay(waveform: nil)
+        return failure
     }
 }
