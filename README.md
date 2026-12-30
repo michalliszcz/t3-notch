@@ -12,6 +12,7 @@ A tiny native macOS notch for [T3 Code](https://github.com/pingdotgg/t3code). Se
 - **One click to jump** into any local or remote thread in T3 Code (`t3code://threads/...`).
 - **Settle / Un-settle** threads right from the notch (uses T3 Code's own API through `t3 auth session issue`).
 - **Event banners** when a thread completes or asks for input on any environment.
+- **Optional Logitech mouse haptics** (MX Master 4 and any Logitech HID++ `0x19B0` mouse over Bluetooth or Logi Bolt): enable from the menu bar (`Mouse haptics (Logitech)`), pick separate vibration patterns for decisions and completed turns, and test them directly. No extra permissions or background polling.
 - Works on MacBooks with a hardware notch (small status dot next to it) and on external displays (a pill at the top).
 - **Idle cost close to zero**: event-driven `kqueue` watcher on the T3 SQLite file, no polling loop. Reading a snapshot takes about 1 ms.
 - English and Polish UI, picked from your system language (`T3NOTCH_LANG=en|pl` to force).
@@ -77,7 +78,7 @@ SwiftUI + AppKit, Swift 6, no third-party dependencies.
 
 ## Polski
 
-Natywny notch dla T3 Code: widzisz, które wątki agentów pracują, który czeka na Twoją odpowiedź i co się właśnie skończyło. Instalacja: `git clone` + `./install.sh`. Aplikacja nic nie wysyła i niczego nie nasłuchuje; tryb zdalny po SSH jest wyłączony, dopóki sam go nie włączysz. Interfejs po polsku włącza się sam przy polskim języku systemu.
+Natywny notch dla T3 Code: widzisz, które wątki agentów pracują, który czeka na Twoją odpowiedź i co się właśnie skończyło. Obsługuje opcjonalne powiadomienia haptyczne na myszkach Logitech z silnikiem wibracji (np. MX Master 4 po Bluetooth i Logi Bolt - do włączenia w menu paska statusu). Instalacja: `git clone` + `./install.sh`. Aplikacja nic nie wysyła i niczego nie nasłuchuje; tryb zdalny po SSH jest wyłączony, dopóki sam go nie włączysz. Interfejs po polsku włącza się sam przy polskim języku systemu.
 
 ## License
 

@@ -71,10 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleHide.tag = 903
         menu.addItem(toggleHide)
 
-        let toggleHaptics = NSMenuItem(title: L10n.pick("MX Master 4 haptics", pl: "Haptyka MX Master 4"), action: #selector(toggleMX4Haptics), keyEquivalent: "")
-        toggleHaptics.target = self
-        toggleHaptics.tag = 905
-        menu.addItem(toggleHaptics)
+        let hapticsRoot = NSMenuItem(title: L10n.pick("Mouse haptics (Logitech)", pl: "Haptyka myszki (Logitech)"), action: nil, keyEquivalent: "")
+        hapticsRoot.tag = 905
+        hapticsRoot.submenu = buildHapticsSubmenu()
+        menu.addItem(hapticsRoot)
 
         menu.addItem(.separator())
 
@@ -121,12 +121,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.togglePin()
     }
 
+    private func buildHapticsSubmenu() -> NSMenu {
+        let sub = NSMenu()
+        sub.delegate = self
+
+        let enableItem = NSMenuItem(
+            title: L10n.pick("Enable haptics", pl: "Włącz haptykę"),
+            action: #selector(toggleMX4Haptics),
+            keyEquivalent: ""
+        )
+        enableItem.target = self
+        enableItem.tag = 910
+        sub.addItem(enableItem)
+
+        let deviceItem = NSMenuItem(
+            title: L10n.pick("Checking mouse...", pl: "Sprawdzanie myszki..."),
+            action: nil,
+            keyEquivalent: ""
+        )
+        deviceItem.isEnabled = false
+        deviceItem.tag = 911
+        sub.addItem(deviceItem)
+
+        sub.addItem(.separator())
+
+        let decisionItem = NSMenuItem(
+            title: L10n.pick("Decision / attention", pl: "Decyzja / uwaga"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        decisionItem.tag = 912
+        decisionItem.submenu = buildWaveformMenu(action: #selector(selectDecisionWaveform(_:)), baseTag: 920)
+        sub.addItem(decisionItem)
+
+        let completedItem = NSMenuItem(
+            title: L10n.pick("Thread completed", pl: "Ukończony wątek"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        completedItem.tag = 913
+        completedItem.submenu = buildWaveformMenu(action: #selector(selectCompletedWaveform(_:)), baseTag: 940)
+        sub.addItem(completedItem)
+
+        sub.addItem(.separator())
+
+        let testItem = NSMenuItem(
+            title: L10n.pick("Test vibration", pl: "Testuj wibrację"),
+            action: #selector(testHapticVibration),
+            keyEquivalent: ""
+        )
+        testItem.target = self
+        testItem.tag = 914
+        sub.addItem(testItem)
+
+        return sub
+    }
+
+    private func buildWaveformMenu(action: Selector, baseTag: Int) -> NSMenu {
+        let menu = NSMenu()
+        for (idx, wf) in MX4HapticWaveform.menuChoices.enumerated() {
+            let item = NSMenuItem(title: wf.displayName, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = baseTag + idx
+            item.representedObject = Int(wf.rawValue)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let offItem = NSMenuItem(title: L10n.pick("Off", pl: "Wyłączone"), action: action, keyEquivalent: "")
+        offItem.target = self
+        offItem.tag = baseTag + 99
+        offItem.representedObject = -1
+        menu.addItem(offItem)
+        return menu
+    }
+
     @objc private func toggleHidden() {
         store.isNotchHidden.toggle()
     }
 
     @objc private func toggleMX4Haptics() {
         store.isMX4HapticsEnabled.toggle()
+        if store.isMX4HapticsEnabled {
+            store.testHaptic()
+        }
+    }
+
+    @objc private func selectDecisionWaveform(_ sender: NSMenuItem) {
+        let raw = (sender.representedObject as? Int) ?? -1
+        let selected = raw >= 0 ? MX4HapticWaveform(rawValue: UInt8(clamping: raw)) : nil
+        store.decisionHapticWaveform = selected
+        if let wf = selected {
+            store.testHaptic(waveform: wf)
+        }
+    }
+
+    @objc private func selectCompletedWaveform(_ sender: NSMenuItem) {
+        let raw = (sender.representedObject as? Int) ?? -1
+        let selected = raw >= 0 ? MX4HapticWaveform(rawValue: UInt8(clamping: raw)) : nil
+        store.completedHapticWaveform = selected
+        if let wf = selected {
+            store.testHaptic(waveform: wf)
+        }
+    }
+
+    @objc private func testHapticVibration() {
+        store.testHaptic()
     }
 
     @objc private func openT3App() {
@@ -163,12 +262,36 @@ extension AppDelegate: NSMenuDelegate {
         }
         menu.item(withTag: 902)?.state = store.isPinned ? .on : .off
         menu.item(withTag: 903)?.state = store.isNotchHidden ? .on : .off
-        menu.item(withTag: 905)?.state = store.isMX4HapticsEnabled ? .on : .off
+        if menu == statusItem.menu {
+            store.refreshDetectedHapticDevice()
+        }
+        if let hapticsMenu = menu.item(withTag: 905)?.submenu ?? (menu.item(withTag: 910) != nil ? menu : nil) {
+            hapticsMenu.item(withTag: 910)?.state = store.isMX4HapticsEnabled ? .on : .off
+            if let deviceItem = hapticsMenu.item(withTag: 911) {
+                if let name = store.detectedHapticDeviceName {
+                    deviceItem.title = L10n.pick("Detected: \(name)", pl: "Wykryto: \(name)")
+                } else {
+                    deviceItem.title = L10n.pick("No haptic mouse detected", pl: "Nie wykryto myszki z haptyką")
+                }
+            }
+            if let decisionMenu = hapticsMenu.item(withTag: 912)?.submenu {
+                let currentRaw = store.decisionHapticWaveform.map { Int($0.rawValue) } ?? -1
+                for item in decisionMenu.items where item.representedObject != nil {
+                    item.state = ((item.representedObject as? Int) == currentRaw) ? .on : .off
+                }
+            }
+            if let completedMenu = hapticsMenu.item(withTag: 913)?.submenu {
+                let currentRaw = store.completedHapticWaveform.map { Int($0.rawValue) } ?? -1
+                for item in completedMenu.items where item.representedObject != nil {
+                    item.state = ((item.representedObject as? Int) == currentRaw) ? .on : .off
+                }
+            }
+        }
     }
 }
 
 enum CLIEntry {
-    static let version = "0.3.17"
+    static let version = "0.3.18"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -179,8 +302,10 @@ enum CLIEntry {
             let mode = (idx + 1 < args.count && !args[idx + 1].hasPrefix("--")) ? args[idx + 1] : "decision"
             let kind: NotchEventAlert.Kind = (mode == "completed" || mode == "done") ? .threadCompleted : .needsInput
             let wf = MX4HapticWaveform.waveform(for: kind)
-            let ok = MXMasterHapticsController().playSync(waveform: wf)
-            print("mx4-haptic \(mode) (waveform=\(wf.rawValue)): \(ok ? "sent" : "not_connected")")
+            let ctrl = MXMasterHapticsController()
+            let detected = ctrl.probeDeviceSync()
+            let ok = ctrl.playSync(waveform: wf)
+            print("mx4-haptic \(mode) (waveform=\(wf.rawValue), device=\(detected?.name ?? "none")): \(ok ? "sent" : "not_connected")")
             return true
         }
         if args.contains("--snapshot-json") {

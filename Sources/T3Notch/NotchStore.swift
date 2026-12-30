@@ -46,6 +46,27 @@ final class NotchStore {
             UserDefaults.standard.set(isMX4HapticsEnabled, forKey: "t3notch.mx4HapticsEnabled")
         }
     }
+    var decisionHapticWaveform: MX4HapticWaveform? {
+        didSet {
+            guard oldValue != decisionHapticWaveform else { return }
+            UserDefaults.standard.set(decisionHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticDecisionWaveform")
+        }
+    }
+    var completedHapticWaveform: MX4HapticWaveform? {
+        didSet {
+            guard oldValue != completedHapticWaveform else { return }
+            UserDefaults.standard.set(completedHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticCompletedWaveform")
+        }
+    }
+    var detectedHapticDeviceName: String? = nil
+
+    var hapticsConfig: HapticFeedbackConfig {
+        HapticFeedbackConfig(
+            isEnabled: isMX4HapticsEnabled,
+            decisionWaveform: decisionHapticWaveform,
+            completedWaveform: completedHapticWaveform
+        )
+    }
     var isFullscreenHidden: Bool = false
     var now: Date = Date()
 
@@ -227,15 +248,46 @@ final class NotchStore {
     private var hasPendingRefresh = false
 
     init() {
-        UserDefaults.standard.removeObject(forKey: "t3notch.isPinned")
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "t3notch.isPinned")
         self.isPinned = false
-        self.isNotchHidden = UserDefaults.standard.bool(forKey: "t3notch.isHidden")
-        if UserDefaults.standard.object(forKey: "t3notch.mx4HapticsEnabled") == nil {
-            self.isMX4HapticsEnabled = true
-        } else {
-            self.isMX4HapticsEnabled = UserDefaults.standard.bool(forKey: "t3notch.mx4HapticsEnabled")
-        }
+        self.isNotchHidden = defaults.bool(forKey: "t3notch.isHidden")
+        self.isMX4HapticsEnabled = defaults.bool(forKey: "t3notch.mx4HapticsEnabled")
+        self.decisionHapticWaveform = Self.loadStoredWaveform(
+            defaults: defaults,
+            key: "t3notch.hapticDecisionWaveform",
+            defaultValue: .happyAlert
+        )
+        self.completedHapticWaveform = Self.loadStoredWaveform(
+            defaults: defaults,
+            key: "t3notch.hapticCompletedWaveform",
+            defaultValue: .completed
+        )
         self.remoteHostAlias = RemoteStudioConfig.detectRemoteHostAlias()
+    }
+
+    private static func loadStoredWaveform(
+        defaults: UserDefaults,
+        key: String,
+        defaultValue: MX4HapticWaveform
+    ) -> MX4HapticWaveform? {
+        guard defaults.object(forKey: key) != nil else { return defaultValue }
+        let raw = defaults.integer(forKey: key)
+        if raw < 0 { return nil }
+        return MX4HapticWaveform(rawValue: UInt8(clamping: raw)) ?? defaultValue
+    }
+
+    func refreshDetectedHapticDevice() {
+        mx4Haptics.probeDeviceName { [weak self] name in
+            Task { @MainActor [weak self] in
+                self?.detectedHapticDeviceName = name
+            }
+        }
+    }
+
+    func testHaptic(waveform: MX4HapticWaveform? = nil) {
+        let target = waveform ?? decisionHapticWaveform ?? completedHapticWaveform ?? .happyAlert
+        mx4Haptics.playAsync(waveform: target)
     }
 
     func start() {
@@ -400,7 +452,7 @@ final class NotchStore {
     func presentEventAlert(_ alert: NotchEventAlert) {
         eventDismissTask?.cancel()
         if isMX4HapticsEnabled {
-            mx4Haptics.trigger(for: alert.kind)
+            mx4Haptics.trigger(for: alert.kind, config: hapticsConfig)
         }
         performAnimatedStateChange(expanding: true) {
             activeEventAlert = alert
