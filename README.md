@@ -32,11 +32,14 @@ The default layout stays the same on upgrade. Hiding a queue removes its counts 
 
 ## Mouse haptics on macOS
 
-If **Settings → Notifications** says that T3 Notch needs permission, choose **Open Input Monitoring…**. In **System Settings → Privacy & Security → Input Monitoring**, turn on **T3 Notch**. If it is missing, click **+** and select it in Applications. Reopen T3 Notch if prompted, then click **Check again** and **Test vibration**. [Apple explains what this permission allows](https://support.apple.com/guide/mac-help/mchl4cedafb6/mac).
+If **Settings → Notifications** shows a permission warning, choose **Open Input Monitoring…**.
 
-macOS protects some mouse interfaces, including the Bluetooth MX Master 4 tested here. T3 Notch uses brief HID++ exchanges to identify the haptic feature and confirm playback. It does not record keystrokes or mouse movements. You can leave haptics off and use banners without granting this access.
+- **First setup.** Enable **T3 Notch**. If it is missing, click **+** and select it in Applications.
+- **Already enabled, but still blocked after an update?** macOS may have saved permission for the previous build. Select the **T3 Notch** row and click **−** to remove just that entry. Click **+**, choose **T3 Notch** in Applications and enable it again.
 
-Check the app itself when troubleshooting. Running the executable inside a terminal can use different permissions. After an update, check the T3 Notch entry again if macOS requests access.
+Reopen T3 Notch if prompted. In **Notifications**, click **Check again** if the warning is still visible. When your mouse name appears, rest your hand on it and click **Test vibration**. Check access in the app itself. Running the executable in a terminal can use different permissions.
+
+macOS protects some mouse interfaces, including the Bluetooth MX Master 4 tested here. T3 Notch uses brief HID++ exchanges to identify the haptic feature and confirm playback. It does not record keystrokes or mouse movements. You can leave haptics off and use banners without granting this access. [Apple explains what Input Monitoring allows](https://support.apple.com/guide/mac-help/mchl4cedafb6/mac).
 
 ## Install
 
@@ -105,7 +108,12 @@ Najedź na pasek i kliknij **zębatkę obok pinezki**. W karcie **Panel** możes
 
 W karcie **Wątki** wybierz **Jeden wiersz**, żeby zmieścić więcej wątków. W karcie **Pasek** możesz zostawić samą ikonę. W **Powiadomieniach** ustawisz osobno banery i wibracje myszki Logitech z haptyką, np. MX Master 4.
 
-Jeśli w **Powiadomieniach** widzisz komunikat o braku zgody macOS, kliknij **Monitorowanie wprowadzania…** i włącz **T3 Notch**. Jeśli go brakuje na liście, kliknij **+** i wybierz T3 Notch z folderu Aplikacje. Gdy macOS poprosi, otwórz aplikację ponownie. Wróć do **Powiadomień** i kliknij **Testuj wibrację**. [Opis uprawnienia w macOS](https://support.apple.com/pl-pl/guide/mac-help/mchl4cedafb6/mac).
+Gdy T3 Notch zgłasza brak zgody macOS, otwórz **Powiadomienia** i kliknij **Monitorowanie wprowadzania…**.
+
+- **Pierwsza konfiguracja.** Włącz **T3 Notch**. Jeśli go brakuje, kliknij **+** i wybierz T3 Notch z folderu Aplikacje.
+- **Zgoda już włączona?** Po aktualizacji T3 Notch system może nadal pamiętać zgodę dla poprzedniej wersji aplikacji. Jeśli ostrzeżenie wraca, zaznacz nazwę **T3 Notch** i kliknij **−**. Usuniesz tylko ten wpis. Kliknij **+**, wybierz **T3 Notch** z folderu Aplikacje i włącz dostęp.
+
+Otwórz T3 Notch ponownie, jeśli macOS o to poprosi. Jeśli w **Powiadomieniach** nadal widzisz ostrzeżenie, kliknij **Sprawdź ponownie**. Gdy pojawi się nazwa myszki, połóż na niej rękę i kliknij **Testuj wibrację**. [Opis uprawnienia w macOS](https://support.apple.com/pl-pl/guide/mac-help/mchl4cedafb6/mac).
 
 Instalacja z kodu źródłowego wymaga `git clone` i `./install.sh`. [Gotowa aplikacja na Maca z Apple Silicon](https://github.com/michalliszcz/t3-notch/releases) jest też do pobrania. Połączenie zdalne przez SSH jest domyślnie wyłączone.
 
