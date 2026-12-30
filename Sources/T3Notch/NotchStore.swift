@@ -40,6 +40,12 @@ final class NotchStore {
             onVisibilityChanged?()
         }
     }
+    var isMX4HapticsEnabled: Bool {
+        didSet {
+            guard oldValue != isMX4HapticsEnabled else { return }
+            UserDefaults.standard.set(isMX4HapticsEnabled, forKey: "t3notch.mx4HapticsEnabled")
+        }
+    }
     var isFullscreenHidden: Bool = false
     var now: Date = Date()
 
@@ -202,6 +208,7 @@ final class NotchStore {
     private let collector = SnapshotCollector()
     private let desktopCacheReader = T3DesktopCacheReader()
     private let organizeClient = T3OrganizeClient()
+    private let mx4Haptics = MXMasterHapticsController()
     private var localSnapshot = DashboardSnapshot()
     private var desktopRemoteSnapshots: [RemoteEnvironmentSnapshot] = []
     private var seededRemoteEnvIds: Set<String> = []
@@ -223,6 +230,11 @@ final class NotchStore {
         UserDefaults.standard.removeObject(forKey: "t3notch.isPinned")
         self.isPinned = false
         self.isNotchHidden = UserDefaults.standard.bool(forKey: "t3notch.isHidden")
+        if UserDefaults.standard.object(forKey: "t3notch.mx4HapticsEnabled") == nil {
+            self.isMX4HapticsEnabled = true
+        } else {
+            self.isMX4HapticsEnabled = UserDefaults.standard.bool(forKey: "t3notch.mx4HapticsEnabled")
+        }
         self.remoteHostAlias = RemoteStudioConfig.detectRemoteHostAlias()
     }
 
@@ -376,6 +388,7 @@ final class NotchStore {
         hoverTask = nil
         eventDismissTask?.cancel()
         eventDismissTask = nil
+        mx4Haptics.stop()
         let client = organizeClient
         Task {
             await client.shutdown()
@@ -386,6 +399,9 @@ final class NotchStore {
 
     func presentEventAlert(_ alert: NotchEventAlert) {
         eventDismissTask?.cancel()
+        if isMX4HapticsEnabled {
+            mx4Haptics.trigger(for: alert.kind)
+        }
         performAnimatedStateChange(expanding: true) {
             activeEventAlert = alert
             isEventExpanded = true
