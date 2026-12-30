@@ -8,6 +8,26 @@ import T3NotchCore
 @Observable
 final class NotchStore {
     var snapshot: DashboardSnapshot = DashboardSnapshot()
+    private let defaults: UserDefaults?
+    var display: NotchDisplaySettings {
+        didSet {
+            guard oldValue != display else { return }
+            if let defaults { display.save(to: defaults) }
+            if let alert = activeEventAlert, !display.showsBanner(for: alert.kind) {
+                clearEventBanner()
+            }
+        }
+    }
+
+    var dashboard: DashboardSnapshot {
+        display.dashboard(snapshot, now: now, dismissed: dismissedUploadKeys)
+    }
+
+    var barDashboard: DashboardSnapshot {
+        display.dashboard(snapshot, now: now, dismissed: dismissedUploadKeys, compact: true)
+    }
+
+    var onOpenSettings: (() -> Void)?
     var isHovered: Bool = false
     var isClickExpanded: Bool = false
     var isEventExpanded: Bool = false
@@ -18,9 +38,9 @@ final class NotchStore {
         }
     }
     /// Zwinięcie/rozwinięcie Settled to wybór użytkownika: trzymamy go między wysunięciami i restartami.
-    var showSettledSection: Bool = UserDefaults.standard.bool(forKey: "t3notch.showSettled") {
+    var showSettledSection: Bool {
         didSet {
-            UserDefaults.standard.set(showSettledSection, forKey: "t3notch.showSettled")
+            defaults?.set(showSettledSection, forKey: "t3notch.showSettled")
         }
     }
     /// Starsze nierozliczone wątki Gotowe (>= 24h) startują zwinięte, żeby nie zaśmiecały bieżących zadań.
@@ -35,7 +55,7 @@ final class NotchStore {
     var isNotchHidden: Bool {
         didSet {
             guard oldValue != isNotchHidden else { return }
-            UserDefaults.standard.set(isNotchHidden, forKey: "t3notch.isHidden")
+            defaults?.set(isNotchHidden, forKey: "t3notch.isHidden")
             syncSuspensionState()
             onVisibilityChanged?()
         }
@@ -43,22 +63,23 @@ final class NotchStore {
     var isMX4HapticsEnabled: Bool {
         didSet {
             guard oldValue != isMX4HapticsEnabled else { return }
-            UserDefaults.standard.set(isMX4HapticsEnabled, forKey: "t3notch.mx4HapticsEnabled")
+            defaults?.set(isMX4HapticsEnabled, forKey: "t3notch.mx4HapticsEnabled")
         }
     }
     var decisionHapticWaveform: MX4HapticWaveform? {
         didSet {
             guard oldValue != decisionHapticWaveform else { return }
-            UserDefaults.standard.set(decisionHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticDecisionWaveform")
+            defaults?.set(decisionHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticDecisionWaveform")
         }
     }
     var completedHapticWaveform: MX4HapticWaveform? {
         didSet {
             guard oldValue != completedHapticWaveform else { return }
-            UserDefaults.standard.set(completedHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticCompletedWaveform")
+            defaults?.set(completedHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticCompletedWaveform")
         }
     }
     var detectedHapticDeviceName: String? = nil
+    var isCheckingMouse = false
 
     var hapticsConfig: HapticFeedbackConfig {
         HapticFeedbackConfig(
@@ -132,6 +153,7 @@ final class NotchStore {
     }
 
     var displayedSettledThreads: [T3ThreadSummary] {
+        guard display[.settled] else { return [] }
         var list = snapshot.recentCompletedThreads.filter { !optimisticallyUnsettledIds.contains($0.id) }
         for item in snapshot.activeThreads where optimisticallySettledIds.contains(item.id) {
             if !list.contains(where: { $0.id == item.id }) {
@@ -156,50 +178,16 @@ final class NotchStore {
         return list
     }
 
-    var displayedPrimaryActiveThreads: [T3ThreadSummary] {
-        CompletedFreshnessPolicy.partitionActiveThreads(
-            displayedActiveThreads,
-            now: now,
-            keepInlineIds: optimisticallyUnsettledIds
-        ).primary
-    }
-
-    var displayedOlderDoneThreads: [T3ThreadSummary] {
-        CompletedFreshnessPolicy.partitionActiveThreads(
-            displayedActiveThreads,
-            now: now,
-            keepInlineIds: optimisticallyUnsettledIds
-        ).olderDone
+    var threadGroups: (primary: [T3ThreadSummary], olderDone: [T3ThreadSummary]) {
+        display.threadGroups(displayedActiveThreads, now: now, keepInlineIds: optimisticallyUnsettledIds)
     }
 
     var unsettledDoneThreads: [T3ThreadSummary] {
-        displayedPrimaryActiveThreads.filter { $0.badge == .done && canSettle($0) }
+        threadGroups.primary.filter { $0.badge == .done && canSettle($0) }
     }
 
     var settleableOlderDoneThreads: [T3ThreadSummary] {
-        displayedOlderDoneThreads.filter { canSettle($0) }
-    }
-
-    private static func uploadDismissKey(_ upload: UploadActivity) -> String {
-        "\(upload.id)|\(Int(upload.completedAt?.timeIntervalSince1970 ?? 0))"
-    }
-
-    var displayedUploads: [UploadActivity] {
-        snapshot.uploads.filter { up in
-            if up.isCompleted {
-                if dismissedUploadKeys.contains(Self.uploadDismissKey(up)) { return false }
-                if up.isExpiredCompleted(at: now) { return false }
-            }
-            return true
-        }
-    }
-
-    var displayedActiveUploads: [UploadActivity] {
-        displayedUploads.filter { !$0.isCompleted }
-    }
-
-    var displayedCompletedUploads: [UploadActivity] {
-        displayedUploads.filter(\.isCompleted)
+        threadGroups.olderDone.filter { canSettle($0) }
     }
 
     func isLocalUpload(_ upload: UploadActivity) -> Bool {
@@ -211,7 +199,7 @@ final class NotchStore {
 
     func dismissCompletedUpload(_ upload: UploadActivity) {
         guard upload.isCompleted else { return }
-        let key = Self.uploadDismissKey(upload)
+        let key = upload.dismissKey
         performAnimatedStateChange(expanding: true) {
             dismissedUploadKeys.insert(key)
         }
@@ -224,7 +212,7 @@ final class NotchStore {
         }
     }
 
-    private static let hasLocalQueues = StudioQueuesReader().hasConfiguredLocalQueues
+    static let hasLocalQueues = StudioQueuesReader().hasConfiguredLocalQueues
 
     private let collector = SnapshotCollector()
     private let desktopCacheReader = T3DesktopCacheReader()
@@ -247,12 +235,15 @@ final class NotchStore {
     private var isRefreshing = false
     private var hasPendingRefresh = false
 
-    init() {
-        let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: "t3notch.isPinned")
+    /// Previews use nil to avoid reading or changing the user's settings.
+    init(defaults: UserDefaults? = .standard) {
+        self.defaults = defaults
+        self.display = defaults.map(NotchDisplaySettings.init(defaults:)) ?? .init()
+        defaults?.removeObject(forKey: "t3notch.isPinned")
         self.isPinned = false
-        self.isNotchHidden = defaults.bool(forKey: "t3notch.isHidden")
-        self.isMX4HapticsEnabled = defaults.bool(forKey: "t3notch.mx4HapticsEnabled")
+        self.showSettledSection = defaults?.bool(forKey: "t3notch.showSettled") ?? false
+        self.isNotchHidden = defaults?.bool(forKey: "t3notch.isHidden") ?? false
+        self.isMX4HapticsEnabled = defaults?.bool(forKey: "t3notch.mx4HapticsEnabled") ?? false
         self.decisionHapticWaveform = Self.loadStoredWaveform(
             defaults: defaults,
             key: "t3notch.hapticDecisionWaveform",
@@ -263,24 +254,27 @@ final class NotchStore {
             key: "t3notch.hapticCompletedWaveform",
             defaultValue: .completed
         )
-        self.remoteHostAlias = RemoteStudioConfig.detectRemoteHostAlias()
+        self.remoteHostAlias = defaults == nil ? nil : RemoteStudioConfig.detectRemoteHostAlias()
     }
 
     private static func loadStoredWaveform(
-        defaults: UserDefaults,
+        defaults: UserDefaults?,
         key: String,
         defaultValue: MX4HapticWaveform
     ) -> MX4HapticWaveform? {
-        guard defaults.object(forKey: key) != nil else { return defaultValue }
+        guard let defaults, defaults.object(forKey: key) != nil else { return defaultValue }
         let raw = defaults.integer(forKey: key)
         if raw < 0 { return nil }
         return MX4HapticWaveform(rawValue: UInt8(clamping: raw)) ?? defaultValue
     }
 
     func refreshDetectedHapticDevice() {
+        guard !isCheckingMouse else { return }
+        isCheckingMouse = true
         mx4Haptics.probeDeviceName { [weak self] name in
             Task { @MainActor [weak self] in
                 self?.detectedHapticDeviceName = name
+                self?.isCheckingMouse = false
             }
         }
     }
@@ -450,10 +444,11 @@ final class NotchStore {
     // MARK: - Auto-wysuwanie Notcha na zdarzenia sesji (thread completed / input / approval / failed)
 
     func presentEventAlert(_ alert: NotchEventAlert) {
-        eventDismissTask?.cancel()
         if isMX4HapticsEnabled {
             mx4Haptics.trigger(for: alert.kind, config: hapticsConfig)
         }
+        guard display.showsBanner(for: alert.kind) else { return }
+        eventDismissTask?.cancel()
         performAnimatedStateChange(expanding: true) {
             activeEventAlert = alert
             isEventExpanded = true
@@ -839,7 +834,7 @@ final class NotchStore {
         self.optimisticallyUnsettledIds.subtract(activeIdsInDB)
         self.queuedSettleAtTurnEndIds.subtract(settledIdsInDB)
         if !self.dismissedUploadKeys.isEmpty {
-            let liveDoneKeys = Set(nextSnapshot.completedUploads.map(Self.uploadDismissKey))
+            let liveDoneKeys = Set(nextSnapshot.completedUploads.map(\.dismissKey))
             self.dismissedUploadKeys.formIntersection(liveDoneKeys)
         }
 

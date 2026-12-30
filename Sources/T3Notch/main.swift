@@ -8,10 +8,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = NotchStore()
     private var windowController: NotchWindowController!
     private var statusItem: NSStatusItem!
+    private lazy var settingsWindow = NotchSettingsWindow(store: store)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         windowController = NotchWindowController(store: store)
+        store.onOpenSettings = { [weak self] in self?.showSettings() }
         setupStatusBarMenu()
         store.start()
         windowController.show()
@@ -46,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.image = makeMenuBarIcon()
-            button.toolTip = L10n.pick("T3 Notch - T3 Code thread status", pl: "T3 Notch - status wątków T3 Code, Resolve i GPU")
+            button.toolTip = L10n.pick("T3 Notch - T3 Code thread status", pl: "T3 Notch - status wątków T3 Code")
         }
 
         let menu = NSMenu()
@@ -60,6 +62,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         envSeparator.tag = 904
         envSeparator.isHidden = true
         menu.addItem(envSeparator)
+
+        let settings = NSMenuItem(
+            title: L10n.pick("Settings…", pl: "Ustawienia…"),
+            action: #selector(showSettings),
+            keyEquivalent: ","
+        )
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        settings.target = self
+        menu.addItem(settings)
 
         let togglePin = NSMenuItem(title: L10n.pick("Pin open panel", pl: "Przypnij otwarty panel"), action: #selector(togglePinned), keyEquivalent: "p")
         togglePin.target = self
@@ -115,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         img.isTemplate = true
         return img
+    }
+
+    @objc private func showSettings() {
+        settingsWindow.present()
     }
 
     @objc private func togglePinned() {
@@ -291,7 +306,7 @@ extension AppDelegate: NSMenuDelegate {
 }
 
 enum CLIEntry {
-    static let version = "0.3.18"
+    static let version = "0.3.19"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
@@ -802,6 +817,15 @@ enum CLIEntry {
         let studioGeom = NotchDisplayGeometry(closedHeight: 30, hardwareNotchWidth: 0)
         let mbpGeom = NotchDisplayGeometry(closedHeight: 38.5, hardwareNotchWidth: 220)
 
+        var minimal = NotchDisplaySettings()
+        minimal.showOnlyThreads()
+        minimal.useSingleLineThreads()
+        minimal.barStyle = .icon
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: true, display: minimal,
+                    width: 520, height: 300, to: dir.appendingPathComponent("expanded-threads-only.png"))
+        savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, display: minimal,
+                    width: 160, height: 56, to: dir.appendingPathComponent("compact-icon.png"))
+
         savePreview(snapshot: demoBusySnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-busy.png"))
         savePreview(snapshot: demoStalledUploadSnap, geometry: studioGeom, expanded: false, width: 460, height: 56, to: dir.appendingPathComponent("compact-upload-stalled.png"))
         savePreview(snapshot: demoCompletedUploadSnap, geometry: studioGeom, expanded: false, width: 420, height: 56, to: dir.appendingPathComponent("compact-upload-done.png"))
@@ -836,13 +860,15 @@ enum CLIEntry {
         snapshot: DashboardSnapshot,
         geometry: NotchDisplayGeometry,
         expanded: Bool,
+        display: NotchDisplaySettings = .init(),
         alert: NotchEventAlert? = nil,
         previewSwipeOffsets: [String: CGFloat] = [:],
         width: CGFloat,
         height: CGFloat,
         to url: URL
     ) {
-        let store = NotchStore()
+        let store = NotchStore(defaults: nil)
+        store.display = display
         store.snapshot = snapshot
         store.isPinned = expanded
         store.activeEventAlert = alert

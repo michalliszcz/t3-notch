@@ -7,7 +7,7 @@ cd "$ROOT"
 APP_NAME="T3 Notch"
 EXEC_NAME="T3Notch"
 BUNDLE_ID="dev.t3notch.app"
-VERSION="${VERSION:-0.3.18}"
+VERSION="${VERSION:-0.3.19}"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
@@ -135,5 +135,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+# Keep debug paths in SwiftPM's build products, out of the signed distribution copy.
+xcrun strip -S -no_code_signature_warning "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 codesign --force --deep --sign - "$APP_BUNDLE"
 echo "==> Done: $APP_BUNDLE"
