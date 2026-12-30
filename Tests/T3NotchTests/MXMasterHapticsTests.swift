@@ -14,15 +14,37 @@ struct MXMasterHapticsTests {
         #expect(MX4HapticWaveform.completed.rawValue == 7)
     }
 
+    @Test func hapticConfigRespectsEnabledAndPerKindOverrides() {
+        let disabled = HapticFeedbackConfig(isEnabled: false, decisionWaveform: .happyAlert, completedWaveform: .completed)
+        #expect(disabled.waveform(for: .needsInput) == nil)
+        #expect(disabled.waveform(for: .threadCompleted) == nil)
+
+        let decisionsOnly = HapticFeedbackConfig(isEnabled: true, decisionWaveform: .knock, completedWaveform: nil)
+        #expect(decisionsOnly.waveform(for: .needsApproval) == .knock)
+        #expect(decisionsOnly.waveform(for: .needsAction) == .knock)
+        #expect(decisionsOnly.waveform(for: .threadCompleted) == nil)
+
+        let both = HapticFeedbackConfig(isEnabled: true, decisionWaveform: .happyAlert, completedWaveform: .completed)
+        #expect(both.waveform(for: .needsInput) == .happyAlert)
+        #expect(both.waveform(for: .threadCompleted) == .completed)
+    }
+
+    @Test func candidateDeviceIndicesSupportDirectBLEAndLogiBoltReceivers() {
+        #expect(MX4HIDPPProtocol.candidateDeviceIndices(productID: 0xB042) == [0xFF])
+        #expect(MX4HIDPPProtocol.candidateDeviceIndices(productID: 0xC548) == [1, 2, 3, 4, 5, 6])
+        #expect(MX4HIDPPProtocol.candidateDeviceIndices(productID: 0xC548, preferredSlot: 3) == [3, 1, 2, 4, 5, 6])
+    }
+
     @Test func buildsValidHIDPPLongReport() {
         let packet = MX4HIDPPProtocol.makeLongReport(
+            deviceIndex: 0x02,
             featureIndex: 0x0B,
             function: MX4HIDPPProtocol.playFunction,
             params: [MX4HapticWaveform.happyAlert.rawValue]
         )
         #expect(packet.count == 20)
         #expect(packet[0] == 0x11)
-        #expect(packet[1] == 0xFF)
+        #expect(packet[1] == 0x02)
         #expect(packet[2] == 0x0B)
         #expect(packet[3] == 0x4A)
         #expect(packet[4] == 0x05)
@@ -49,5 +71,13 @@ struct MXMasterHapticsTests {
         #expect(gate.shouldTrigger(at: t0.addingTimeInterval(0.4)) == false)
         #expect(gate.shouldTrigger(at: t0.addingTimeInterval(1.19)) == false)
         #expect(gate.shouldTrigger(at: t0.addingTimeInterval(1.25)) == true)
+    }
+
+    @Test func repeatedProbesAcrossCallsDoNotCrashRunLoop() {
+        let ctrl = MXMasterHapticsController(minInterval: 0)
+        for _ in 0..<3 {
+            _ = ctrl.probeDeviceSync()
+        }
+        ctrl.stop()
     }
 }
