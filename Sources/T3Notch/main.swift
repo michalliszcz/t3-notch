@@ -71,6 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleHide.tag = 903
         menu.addItem(toggleHide)
 
+        let toggleHaptics = NSMenuItem(title: L10n.pick("MX Master 4 haptics", pl: "Haptyka MX Master 4"), action: #selector(toggleMX4Haptics), keyEquivalent: "")
+        toggleHaptics.target = self
+        toggleHaptics.tag = 905
+        menu.addItem(toggleHaptics)
+
         menu.addItem(.separator())
 
         let openT3 = NSMenuItem(title: L10n.pick("Open T3 Code", pl: "Otwórz T3 Code"), action: #selector(openT3App), keyEquivalent: "o")
@@ -120,6 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.isNotchHidden.toggle()
     }
 
+    @objc private func toggleMX4Haptics() {
+        store.isMX4HapticsEnabled.toggle()
+    }
+
     @objc private func openT3App() {
         T3Navigator.activateT3Code()
     }
@@ -154,15 +163,24 @@ extension AppDelegate: NSMenuDelegate {
         }
         menu.item(withTag: 902)?.state = store.isPinned ? .on : .off
         menu.item(withTag: 903)?.state = store.isNotchHidden ? .on : .off
+        menu.item(withTag: 905)?.state = store.isMX4HapticsEnabled ? .on : .off
     }
 }
 
 enum CLIEntry {
-    static let version = "0.3.16"
+    static let version = "0.3.17"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
             print("T3Notch \(version)")
+            return true
+        }
+        if let idx = args.firstIndex(of: "--test-haptic") {
+            let mode = (idx + 1 < args.count && !args[idx + 1].hasPrefix("--")) ? args[idx + 1] : "decision"
+            let kind: NotchEventAlert.Kind = (mode == "completed" || mode == "done") ? .threadCompleted : .needsInput
+            let wf = MX4HapticWaveform.waveform(for: kind)
+            let ok = MXMasterHapticsController().playSync(waveform: wf)
+            print("mx4-haptic \(mode) (waveform=\(wf.rawValue)): \(ok ? "sent" : "not_connected")")
             return true
         }
         if args.contains("--snapshot-json") {
