@@ -30,6 +30,7 @@ struct NotchDockBarView: View {
     var allowAnimations: Bool = true
     let onInteractiveRectsChange: ([CGRect]) -> Void
 
+    private var dashboard: DashboardSnapshot { store.isExpanded ? store.dashboard : store.barDashboard }
     private var closedHeight: CGFloat { CGFloat(geometry.closedHeight) }
     private var expandedWidth: CGFloat { CGFloat(geometry.expandedWidth) }
     private var hardwareNotchWidth: CGFloat { CGFloat(geometry.hardwareNotchWidth) }
@@ -37,7 +38,7 @@ struct NotchDockBarView: View {
 
     var body: some View {
         let expanded = store.isExpanded
-        let animateIcons = allowAnimations && !store.isScreenSleeping && !store.isNotchHidden && !store.isFullscreenHidden
+        let animateIcons = allowAnimations && store.display[.animateIcons] && !store.isScreenSleeping && !store.isNotchHidden && !store.isFullscreenHidden
 
         ZStack(alignment: .top) {
             Color.clear
@@ -70,7 +71,7 @@ struct NotchDockBarView: View {
                 ZStack {
                     compactLeadingBadge(animateIcons: animateIcons, size: 14.5)
 
-                    if let dotColor = compactActivityDotColor {
+                    if store.display.barStyle != .icon, let dotColor = compactActivityDotColor {
                         Circle()
                             .fill(dotColor)
                             .frame(width: 5.0, height: 5.0)
@@ -90,7 +91,8 @@ struct NotchDockBarView: View {
             .frame(width: totalWidth, height: closedHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ImmediatePressButtonStyle())
+        .accessibilityLabel(shortExpandedSideTitle)
         .background(
             HardwareLeftWingNotchShape(
                 topCornerRadius: ear,
@@ -159,13 +161,14 @@ struct NotchDockBarView: View {
     }
 
     private var compactActivityDotColor: Color? {
-        let activeUploads = store.displayedActiveUploads
+        let dashboard = self.dashboard
+        let activeUploads = dashboard.activeUploads
         if activeUploads.contains(where: { $0.isStalled(at: store.now) }) { return NotchTokens.warningAmber }
-        if store.snapshot.resolve.isBusyOrReserved { return NotchTokens.resolveAccent }
-        if store.snapshot.gpu.isBusy { return NotchTokens.gpuCyan }
+        if dashboard.resolve.isBusyOrReserved { return NotchTokens.resolveAccent }
+        if dashboard.gpu.isBusy { return NotchTokens.gpuCyan }
         if !activeUploads.isEmpty { return NotchTokens.infoBlue }
-        if store.snapshot.totalQueuedItemsCount > 0 { return NotchTokens.warningAmber }
-        if !store.displayedCompletedUploads.isEmpty { return NotchTokens.successEmerald }
+        if dashboard.totalQueuedItemsCount > 0 { return NotchTokens.warningAmber }
+        if !dashboard.completedUploads.isEmpty { return NotchTokens.successEmerald }
         return nil
     }
 
@@ -206,51 +209,22 @@ struct NotchDockBarView: View {
             Color.clear
                 .frame(width: hardwareNotchWidth, height: closedHeight)
 
-            HStack(spacing: 5) {
-                Spacer(minLength: 0)
-                HeaderIconButton(
-                    helpText: store.isPinned ? L10n.pick("Unpin panel", pl: "Odepnij stały podgląd na ekranie") : L10n.pick("Pin panel (keeps it open above other windows)", pl: "Przypnij widok (aktywne okna pozostaną zawsze nad nim)"),
-                    isActive: store.isPinned
-                ) {
-                    store.togglePin()
-                } icon: {
-                    PinGlyphShape(pinned: store.isPinned)
-                        .stroke(
-                            store.isPinned ? NotchTokens.infoBlue : NotchTokens.textSecondary,
-                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-                        )
-                        .frame(width: 12, height: 12)
-                }
-
-                HeaderIconButton(helpText: L10n.pick("Show T3 Code window", pl: "Pokaż okno T3 Code"), isActive: false) {
-                    store.dismissFromOutsideClick()
-                    T3Navigator.activateT3Code()
-                } icon: {
-                    HStack(spacing: 3) {
-                        Text("T3 Code")
-                            .font(.system(size: 11, weight: .medium))
-                        ExternalJumpArrowShape()
-                            .stroke(NotchTokens.textSecondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                            .frame(width: 9, height: 9)
-                    }
-                    .foregroundStyle(NotchTokens.textSecondary)
-                }
-            }
-            .padding(.leading, 6)
-            .padding(.trailing, 10)
-            .frame(width: sideWidth, height: closedHeight)
+            HStack(spacing: 4) { headerActions }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 8)
+                .frame(width: sideWidth, height: closedHeight, alignment: .trailing)
         }
     }
 
     private var shortExpandedSideTitle: String {
-        switch store.snapshot.glanceMode {
+        switch dashboard.glanceMode {
         case .needsYou(let count, _):
             return count == 1 ? L10n.pick("Needs you", pl: "Czeka na Ciebie") : L10n.pick("Waiting (\(count))", pl: "Czeka (\(count))")
         case .working:
-            let runningCount = store.snapshot.runningThreads.count
+            let runningCount = dashboard.runningThreads.count
             return runningCount <= 1 ? L10n.pick("Working", pl: "Praca w toku") : L10n.pick("\(runningCount) running", pl: "\(runningCount) w toku")
         case .allClear:
-            let unsettled = store.unsettledDoneThreads.count
+            let unsettled = store.display[.completionCounts] ? store.unsettledDoneThreads.count : 0
             return unsettled > 0 ? L10n.pick("\(unsettled) to settle", pl: "\(unsettled) do Settle") : L10n.pick("Done", pl: "Gotowe")
         }
     }
@@ -261,18 +235,31 @@ struct NotchDockBarView: View {
         } label: {
             HStack(spacing: 8) {
                 compactLeadingBadge(animateIcons: animateIcons, size: 13.5)
-                compactTitleText
-                compactResourceDots
+                switch store.display.barStyle {
+                case .full:
+                    compactTitleText
+                    compactResourceDots
+                case .status:
+                    Text(shortExpandedSideTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(NotchTokens.textPrimary)
+                        .lineLimit(1)
+                    compactResourceDots
+                case .icon:
+                    EmptyView()
+                }
             }
             .padding(.horizontal, 12)
             .frame(height: closedHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ImmediatePressButtonStyle())
+        .accessibilityLabel(shortExpandedSideTitle)
     }
 
     private func expandedHeaderBar(animateIcons: Bool) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+        let dashboard = self.dashboard
+        return HStack(alignment: .center, spacing: 8) {
             if let alert = store.activeEventAlert {
                 Button {
                     store.dismissFromOutsideClick()
@@ -301,8 +288,8 @@ struct NotchDockBarView: View {
                 Spacer(minLength: 6)
             }
 
-            if store.snapshot.totalQueuedItemsCount > 0 {
-                Text(L10n.pick("Queue \(store.snapshot.totalQueuedItemsCount)", pl: "Kolejka \(store.snapshot.totalQueuedItemsCount)"))
+            if dashboard.totalQueuedItemsCount > 0 {
+                Text(L10n.pick("Queue \(dashboard.totalQueuedItemsCount)", pl: "Kolejka \(dashboard.totalQueuedItemsCount)"))
                     .font(.system(size: 10.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(NotchTokens.warningAmber)
@@ -311,46 +298,62 @@ struct NotchDockBarView: View {
                     .background(NotchTokens.warningAmber.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
             }
 
-            HeaderIconButton(
-                helpText: store.isPinned ? L10n.pick("Unpin panel", pl: "Odepnij stały podgląd na ekranie") : L10n.pick("Pin panel (keeps it open above other windows)", pl: "Przypnij widok (aktywne okna pozostaną zawsze nad nim)"),
-                isActive: store.isPinned
-            ) {
-                store.togglePin()
-            } icon: {
-                PinGlyphShape(pinned: store.isPinned)
-                    .stroke(
-                        store.isPinned ? NotchTokens.infoBlue : NotchTokens.textSecondary,
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-                    )
-                    .frame(width: 12, height: 12)
-            }
-
-            HeaderIconButton(helpText: L10n.pick("Show T3 Code window", pl: "Pokaż okno T3 Code"), isActive: false) {
-                store.dismissFromOutsideClick()
-                T3Navigator.activateT3Code()
-            } icon: {
-                HStack(spacing: 3.5) {
-                    Text("T3 Code")
-                        .font(.system(size: 11, weight: .medium))
-                    ExternalJumpArrowShape()
-                        .stroke(NotchTokens.textSecondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                        .frame(width: 9.5, height: 9.5)
-                }
-                .foregroundStyle(NotchTokens.textSecondary)
-            }
+            HStack(spacing: 8) { headerActions }
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 12)
         .frame(height: closedHeight)
     }
 
     @ViewBuilder
+    private var headerActions: some View {
+        HeaderIconButton(
+            helpText: store.isPinned ? L10n.pick("Unpin panel", pl: "Odepnij panel") : L10n.pick("Pin panel", pl: "Przypnij panel"),
+            isActive: store.isPinned,
+            action: store.togglePin
+        ) {
+            PinGlyphShape(pinned: store.isPinned)
+                .stroke(
+                    store.isPinned ? NotchTokens.infoBlue : NotchTokens.textSecondary,
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                )
+                .frame(width: 12, height: 12)
+        }
+
+        HeaderIconButton(helpText: L10n.pick("Settings", pl: "Ustawienia"), isActive: false) {
+            store.onOpenSettings?()
+        } icon: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(NotchTokens.textSecondary)
+                .frame(width: 14, height: 14)
+        }
+        .accessibilityIdentifier("notch.settings")
+
+        HeaderIconButton(helpText: L10n.pick("Show T3 Code window", pl: "Pokaż okno T3 Code"), isActive: false) {
+            store.dismissFromOutsideClick()
+            T3Navigator.activateT3Code()
+        } icon: {
+            HStack(spacing: 3) {
+                Text("T3 Code")
+                    .font(.system(size: 11, weight: .medium))
+                ExternalJumpArrowShape()
+                    .stroke(NotchTokens.textSecondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: 9, height: 9)
+            }
+            .foregroundStyle(NotchTokens.textSecondary)
+        }
+    }
+
+    @ViewBuilder
     private func compactLeadingBadge(animateIcons: Bool, size: CGFloat) -> some View {
-        switch store.snapshot.glanceMode {
+        let dashboard = self.dashboard
+        switch dashboard.glanceMode {
         case .needsYou:
-            let topKind = store.snapshot.attentionThreads.first?.badge ?? .approval
+            let topKind = dashboard.attentionThreads.first?.badge ?? .approval
             T3StatusBadgeIcon(kind: topKind, size: size, allowAnimation: animateIcons)
         case .working:
-            let hasRunning = store.snapshot.runningThreads.contains { $0.badge == .working || $0.badge == .preparing }
+            let hasRunning = dashboard.runningThreads.contains { $0.badge == .working || $0.badge == .preparing }
             T3StatusBadgeIcon(kind: hasRunning ? .working : .waiting, size: size, allowAnimation: animateIcons)
         case .allClear:
             T3StatusBadgeIcon(kind: .done, size: size, allowAnimation: false)
@@ -359,7 +362,7 @@ struct NotchDockBarView: View {
 
     @ViewBuilder
     private var compactTitleText: some View {
-        switch store.snapshot.glanceMode {
+        switch dashboard.glanceMode {
         case .needsYou(let count, let title):
             HStack(spacing: 5) {
                 Text(count > 1 ? L10n.pick("Waiting (\(count))", pl: "Czeka (\(count))") : L10n.pick("Needs you", pl: "Czeka na Ciebie"))
@@ -388,17 +391,17 @@ struct NotchDockBarView: View {
                     .lineLimit(1)
             }
         case .allClear(let doneToday):
-            let unsettledCount = store.unsettledDoneThreads.count
+            let unsettledCount = store.display[.completionCounts] ? store.unsettledDoneThreads.count : 0
             HStack(spacing: 5) {
                 Text(L10n.pick("All done", pl: "Wszystko gotowe"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(NotchTokens.textPrimary)
                 if unsettledCount > 0 {
-                    Text("· \(unsettledCount) do Settle")
+                    Text(L10n.pick("· \(unsettledCount) to settle", pl: "· \(unsettledCount) do Settle"))
                         .font(.system(size: 11.5, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(NotchTokens.successEmerald)
-                } else if doneToday > 0 {
+                } else if store.display[.completionCounts] && doneToday > 0 {
                     Text(L10n.pick("· \(doneToday) today", pl: "· \(doneToday) dziś"))
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
@@ -410,13 +413,14 @@ struct NotchDockBarView: View {
 
     @ViewBuilder
     private var compactResourceDots: some View {
-        let resBusy = store.snapshot.resolve.isBusyOrReserved
-        let resQueue = store.snapshot.resolve.tickets.count
-        let gpuBusy = store.snapshot.gpu.isBusy
-        let gpuQueue = store.snapshot.gpu.waitingTickets.count
-        let activeUploads = store.displayedActiveUploads
-        let completedUploads = store.displayedCompletedUploads
-        let upCount = activeUploads.count + store.snapshot.resolve.activeExports.filter(\.resolveReleased).count
+        let dashboard = self.dashboard
+        let resBusy = dashboard.resolve.isBusyOrReserved
+        let resQueue = dashboard.resolve.tickets.count
+        let gpuBusy = dashboard.gpu.isBusy
+        let gpuQueue = dashboard.gpu.waitingTickets.count
+        let activeUploads = dashboard.activeUploads
+        let completedUploads = dashboard.completedUploads
+        let upCount = activeUploads.count + (store.display.uploads == .hidden ? 0 : dashboard.resolve.activeExports.filter(\.resolveReleased).count)
 
         if resBusy || resQueue > 0 || gpuBusy || gpuQueue > 0 || upCount > 0 || !completedUploads.isEmpty {
             HStack(spacing: 6) {
@@ -499,21 +503,28 @@ struct NotchDockBarView: View {
     }
 
     private var expandedHeadlineTitle: String {
-        switch store.snapshot.glanceMode {
+        switch dashboard.glanceMode {
         case .needsYou(let count, _):
             return count == 1 ? L10n.pick("1 thread needs your decision", pl: "1 wątek czeka na Twoją decyzję") : L10n.pick("\(count) threads need your decision", pl: "\(count) wątki czekają na Twoją decyzję")
         case .working:
-            let runningCount = store.snapshot.runningThreads.count
+            let runningCount = dashboard.runningThreads.count
             if runningCount == 0 {
-                return "Zadania produkcyjne w tle"
+                return L10n.pick("Background jobs", pl: "Zadania w tle")
             }
             return runningCount == 1 ? L10n.pick("Working · 1 active thread", pl: "Praca w toku · 1 aktywny wątek") : L10n.pick("Working · \(runningCount) active threads", pl: "Praca w toku · \(runningCount) aktywne wątki")
         case .allClear(let doneToday):
-            let unsettledCount = store.unsettledDoneThreads.count
+            let unsettledCount = store.display[.completionCounts] ? store.unsettledDoneThreads.count : 0
             if unsettledCount > 0 {
                 return L10n.pick("All done · \(unsettledCount) to settle", pl: "Wszystko gotowe · \(unsettledCount) do Settle")
             }
-            return doneToday > 0 ? L10n.pick("All done · \(doneToday) completed today", pl: "Wszystko gotowe · \(doneToday) ukończone dziś") : L10n.pick("All done · machine idle", pl: "Wszystko gotowe · maszyna wolna")
+            if store.display[.completionCounts] && doneToday > 0 {
+                return L10n.pick("All done · \(doneToday) completed today", pl: "Wszystko gotowe · \(doneToday) ukończone dziś")
+            }
+            if doneToday == 0, store.display[.queuedJobs], store.display.resolve != .hidden,
+               store.display.gpu != .hidden, store.display.uploads != .hidden {
+                return L10n.pick("All done · machine idle", pl: "Wszystko gotowe · maszyna wolna")
+            }
+            return L10n.pick("All done", pl: "Wszystko gotowe")
         }
     }
 }
@@ -528,7 +539,7 @@ struct NotchDrawerCardView: View {
 
     var body: some View {
         let expanded = store.isExpanded
-        let animateIcons = allowAnimations && !store.isScreenSleeping && !store.isNotchHidden && !store.isFullscreenHidden
+        let animateIcons = allowAnimations && store.display[.animateIcons] && !store.isScreenSleeping && !store.isNotchHidden && !store.isFullscreenHidden
 
         ZStack(alignment: .top) {
             Color.clear
@@ -590,13 +601,7 @@ struct NotchDrawerCardView: View {
                     DividerLine()
                 }
 
-                if Self.hasLocalQueues || store.snapshot.hasResourceQueuesToDisplay {
-                    studioResourcesSection(animateIcons: animateIcons)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-
-                    DividerLine()
-                }
+                studioResourcesSection(animateIcons: animateIcons)
 
                 threadsSection(animateIcons: animateIcons)
                     .padding(.top, 8)
@@ -608,6 +613,7 @@ struct NotchDrawerCardView: View {
     private func eventAlertBanner(_ alert: NotchEventAlert) -> some View {
         EventAlertBannerRow(
             alert: alert,
+            showProject: store.display[.project],
             canSettle: store.canSettle(alert.thread),
             onOpen: {
                 store.dismissFromOutsideClick()
@@ -621,22 +627,25 @@ struct NotchDrawerCardView: View {
 
     // MARK: - Studio Resources
 
-    /// Opcjonalne kolejki Resolve/GPU: sekcja widoczna tylko na maszynach, które ich używają.
-    private static let hasLocalQueues = StudioQueuesReader().hasConfiguredLocalQueues
-
+    @ViewBuilder
     private func studioResourcesSection(animateIcons: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            resolveRow(animateIcons: animateIcons)
-            gpuRow()
-            if !store.displayedUploads.isEmpty {
-                uploadsSection(animateIcons: animateIcons)
+        let dashboard = store.dashboard
+        let rows = store.display.rows(in: dashboard, localQueues: NotchStore.hasLocalQueues)
+        if rows.resolve || rows.gpu || !dashboard.uploads.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                if rows.resolve { resolveRow(dashboard.resolve, animateIcons: animateIcons) }
+                if rows.gpu { gpuRow(dashboard.gpu) }
+                if !dashboard.uploads.isEmpty { uploadsSection(dashboard.uploads, animateIcons: animateIcons) }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            DividerLine()
         }
     }
 
     @ViewBuilder
-    private func resolveRow(animateIcons: Bool) -> some View {
-        let resolve = store.snapshot.resolve
+    private func resolveRow(_ resolve: ResolveQueueSnapshot, animateIcons: Bool) -> some View {
         let targetThreadId = resolve.activeThreadId
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle()
@@ -742,12 +751,10 @@ struct NotchDrawerCardView: View {
     }
 
     @ViewBuilder
-    private func gpuRow() -> some View {
-        let gpu = store.snapshot.gpu
-
+    private func gpuRow(_ gpu: GPUQueueSnapshot) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle()
-                .fill(gpu.isBusy ? NotchTokens.gpuCyan : NotchTokens.successEmerald.opacity(0.85))
+                .fill(gpu.isBusy ? NotchTokens.gpuCyan : (gpu.waitingTickets.isEmpty ? NotchTokens.successEmerald.opacity(0.85) : NotchTokens.warningAmber))
                 .frame(width: 7, height: 7)
                 .frame(width: 13.5, alignment: .center)
                 .offset(y: -1)
@@ -776,6 +783,11 @@ struct NotchDrawerCardView: View {
                             .foregroundStyle(NotchTokens.warningAmber)
                     }
                 }
+            } else if !gpu.waitingTickets.isEmpty {
+                Text(L10n.pick("Queued: \(gpu.waitingTickets.count)", pl: "W kolejce: \(gpu.waitingTickets.count)"))
+                    .font(.system(size: 12, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(NotchTokens.warningAmber)
             } else {
                 Text(L10n.pick("Free", pl: "Wolne"))
                     .font(.system(size: 12, weight: .regular))
@@ -787,8 +799,7 @@ struct NotchDrawerCardView: View {
     }
 
     @ViewBuilder
-    private func uploadsSection(animateIcons: Bool) -> some View {
-        let uploads = store.displayedUploads
+    private func uploadsSection(_ uploads: [UploadActivity], animateIcons: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(uploads.prefix(3).enumerated()), id: \.element.id) { idx, upload in
                 UploadProcessRow(
@@ -838,8 +849,7 @@ struct NotchDrawerCardView: View {
     // MARK: - T3 Code Threads Section (Active + Settled 1:1 z T3 Code)
 
     private func threadsSection(animateIcons: Bool) -> some View {
-        let active = store.displayedPrimaryActiveThreads
-        let olderDone = store.displayedOlderDoneThreads
+        let (active, olderDone) = store.threadGroups
         let settled = store.displayedSettledThreads
         let doneUnsettledCount = store.unsettledDoneThreads.count
         let settleableOlderCount = store.settleableOlderDoneThreads.count
@@ -887,7 +897,7 @@ struct NotchDrawerCardView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: (store.showSettledSection || store.showOlderDoneSection) ? 270 : 376)
+                    .frame(maxHeight: ((store.showSettledSection && !settled.isEmpty) || (store.showOlderDoneSection && !olderDone.isEmpty)) ? 270 : 376)
                 } else {
                     ForEach(active) { thread in
                         activeThreadRow(thread, animateIcons: animateIcons)
@@ -896,11 +906,7 @@ struct NotchDrawerCardView: View {
             } else {
                 HStack(spacing: 8) {
                     T3StatusBadgeIcon(kind: .done, size: 13.5, allowAnimation: false)
-                    Text(
-                        olderDone.isEmpty
-                            ? L10n.pick("All threads settled - safe to step away.", pl: "Wszystkie wątki rozliczone (Settled) - możesz spokojnie odejść.")
-                            : L10n.pick("No recent active threads - older done are folded below.", pl: "Brak bieżących wątków - starsze gotowe są zwinięte poniżej.")
-                    )
+                    Text(L10n.pick("No active threads", pl: "Brak aktywnych wątków"))
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(NotchTokens.textSecondary)
                 }
@@ -1008,6 +1014,7 @@ struct NotchDrawerCardView: View {
                     ForEach(settled.prefix(active.isEmpty ? 5 : 4)) { thread in
                         ThreadRowItem(
                             thread: thread,
+                            display: store.display,
                             now: store.now,
                             animateIcons: false,
                             isSettledRow: true,
@@ -1032,6 +1039,7 @@ struct NotchDrawerCardView: View {
             || store.queuedSettleAtTurnEndIds.contains(thread.id)
         return ThreadRowItem(
             thread: thread,
+            display: store.display,
             now: store.now,
             animateIcons: animateIcons,
             isSettledRow: false,
@@ -1424,6 +1432,7 @@ private struct DividerLine: View {
 
 private struct EventAlertBannerRow: View {
     let alert: NotchEventAlert
+    let showProject: Bool
     let canSettle: Bool
     let onOpen: () -> Void
     let onSettle: () -> Void
@@ -1455,10 +1464,10 @@ private struct EventAlertBannerRow: View {
                                 Text(alert.kind.headlinePL)
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(accent)
-                                if let monogram = alert.thread.projectMonogram {
+                                if showProject, let monogram = alert.thread.projectMonogram {
                                     ProjectMonogramBadge(monogram: monogram, size: 14)
                                 }
-                                if let host = alert.thread.sourceHostLabel, !host.isEmpty {
+                                if showProject, let host = alert.thread.sourceHostLabel, !host.isEmpty {
                                     Text(alert.thread.projectMonogram == nil ? "· \(host)" : host)
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(alert.thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
@@ -1517,6 +1526,7 @@ private struct EventAlertBannerRow: View {
 
 private struct ThreadRowItem: View {
     let thread: T3ThreadSummary
+    let display: NotchDisplaySettings
     let now: Date
     let animateIcons: Bool
     let isSettledRow: Bool
@@ -1562,54 +1572,13 @@ private struct ThreadRowItem: View {
                             }
                         }
 
-                        HStack(alignment: .center, spacing: 5) {
-                            if let monogram = thread.projectMonogram {
-                                ProjectMonogramBadge(monogram: monogram, size: 15)
-                            }
-                            if let host = thread.sourceHostLabel, !host.isEmpty {
-                                Text(host)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary)
-                                    .lineLimit(1)
-                                if host.caseInsensitiveCompare(thread.projectTitle) != .orderedSame {
-                                    Text("·")
-                                        .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
-                                    Text(thread.projectTitle)
-                                        .font(.system(size: 11, weight: .regular))
-                                        .foregroundStyle(NotchTokens.textMuted)
-                                        .lineLimit(1)
-                                }
-                            } else {
-                                Text(thread.projectTitle)
-                                    .font(.system(size: 11, weight: .regular))
-                                    .foregroundStyle(NotchTokens.textMuted)
-                                    .lineLimit(1)
-                            }
-
-                            if !thread.modelLabel.isEmpty {
-                                Text("·")
-                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
-                                Text(thread.modelLabel)
-                                    .font(.system(size: 11, weight: .regular))
-                                    .foregroundStyle(NotchTokens.textMuted)
-                                    .lineLimit(1)
-                            }
-
-                            if let detail = thread.activeDetail, !detail.isEmpty, !isSettledRow, thread.badge != .done {
-                                Text("·")
-                                    .foregroundStyle(NotchTokens.textMuted.opacity(0.6))
-                                Text(detail)
-                                    .font(.system(size: 11, weight: .regular))
-                                    .foregroundStyle(NotchTokens.textSecondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.leading, 21.5)
+                        subtitle
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ImmediatePressButtonStyle())
+                .accessibilityValue(thread.badgeLabel)
 
                 if isRowHovered && canToggleSettle && !isSwiping {
                     Button(action: onToggleSettle) {
@@ -1663,18 +1632,47 @@ private struct ThreadRowItem: View {
     }
 
     @ViewBuilder
+    private var subtitle: some View {
+        let items = display.subtitle(for: thread, settled: isSettledRow)
+        let monogram = display[.project] ? thread.projectMonogram : nil
+        if !items.isEmpty || monogram != nil {
+            HStack(spacing: 5) {
+                if let monogram { ProjectMonogramBadge(monogram: monogram, size: 15) }
+                ForEach(Array(items.enumerated()), id: \.element.kind) { index, item in
+                    if index > 0 {
+                        Text("·").foregroundStyle(NotchTokens.textMuted.opacity(0.6))
+                    }
+                    Text(item.text)
+                        .font(.system(size: 11, weight: item.kind == .host ? .medium : .regular))
+                        .foregroundStyle(subtitleColor(item.kind))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 21.5)
+        }
+    }
+
+    private func subtitleColor(_ kind: NotchDisplaySettings.SubtitleItem.Kind) -> Color {
+        switch kind {
+        case .host: thread.projectMonogram == nil ? NotchTokens.infoBlue.opacity(0.85) : NotchTokens.textSecondary
+        case .project, .model: NotchTokens.textMuted
+        case .activity: NotchTokens.textSecondary
+        }
+    }
+
+    @ViewBuilder
     private var trailingStatusAndTime: some View {
         HStack(spacing: 5) {
             if isQueuedForEndSettle {
-                Text("Settle po turze")
+                Text(L10n.pick("Settle after turn", pl: "Settle po turze"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(NotchTokens.successEmerald)
-            } else if !isSettledRow {
+            } else if !isSettledRow && display[.status] {
                 Text(thread.badgeLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(NotchTokens.color(for: thread.badge))
             }
-            if let dur = DurationFormatter.short(from: thread.startedAt ?? thread.updatedAt, now: now) {
+            if display[.duration], let dur = DurationFormatter.short(from: thread.startedAt ?? thread.updatedAt, now: now) {
                 Text(dur)
                     .font(.system(size: 11, weight: .regular))
                     .monospacedDigit()
@@ -1711,7 +1709,7 @@ private struct HeaderIconButton<Icon: View>: View {
         Button(action: action) {
             icon()
                 .padding(.horizontal, 6)
-                .padding(.vertical, 3)
+                .frame(minHeight: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
                         .fill(isActive ? NotchTokens.infoBlue.opacity(0.14) : (hovered ? NotchTokens.rowHover : Color.clear))
@@ -1719,6 +1717,7 @@ private struct HeaderIconButton<Icon: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ImmediatePressButtonStyle())
+        .accessibilityLabel(helpText)
         .help(helpText)
         .onHover { hovered = $0 }
     }

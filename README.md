@@ -12,12 +12,23 @@ A tiny native macOS notch for [T3 Code](https://github.com/pingdotgg/t3code). Se
 - **One click to jump** into any local or remote thread in T3 Code (`t3code://threads/...`).
 - **Settle / Un-settle** threads right from the notch (uses T3 Code's own API through `t3 auth session issue`).
 - **Event banners** when a thread completes or asks for input on any environment.
-- **Optional Logitech mouse haptics** (MX Master 4 and any Logitech HID++ `0x19B0` mouse over Bluetooth or Logi Bolt): enable from the menu bar (`Mouse haptics (Logitech)`), pick separate vibration patterns for decisions and completed turns, and test them directly. No extra permissions or background polling.
+- **Optional Logitech mouse haptics** (MX Master 4 and any Logitech HID++ `0x19B0` mouse over Bluetooth or Logi Bolt): enable under **Settings → Notifications** or in the menu bar, pick separate vibration patterns for decisions and completed turns, and test them directly. No extra permissions or background polling.
 - Works on MacBooks with a hardware notch (small status dot next to it) and on external displays (a pill at the top).
 - **Idle cost close to zero**: event-driven `kqueue` watcher on the T3 SQLite file, no polling loop. Reading a snapshot takes about 1 ms.
 - English and Polish UI, picked from your system language (`T3NOTCH_LANG=en|pl` to force).
 
-Optional, hidden unless you use it: a resource row for a DaVinci Resolve job queue, a GPU render queue and running uploads. It only shows up when `~/.resolve-lock` or `~/.local/state/{resolve-kolejka,gpu-kolejka,eksport-dostawa}` exist on your Mac.
+## Customize your notch
+
+Expand the notch and click the **gear next to the pin**. If the notch is hidden, choose **Settings…** from the T3 Notch menu bar icon. Changes apply immediately and stay on this Mac. The preview uses sample data.
+
+<img src="docs/img/settings.png" width="552" alt="Panel settings with separate visibility controls for Resolve, GPU and uploads">
+
+- **Panel** lets you hide Resolve, GPU or uploads individually. **Auto** includes idle queues when detected and recent uploads. **Active only** shows work in progress, reservations and visible waiting jobs. **T3 Code only** hides all three. Hidden jobs keep running.
+- **Threads** lets you choose which completed groups to show and which details to keep. **Single line** removes the project, host, model and activity. You can also hide status labels and elapsed time.
+- **Compact bar** can show a title, a short status or just the icon. Displays with a camera cutout always use the compact icon. Queue indicators, completion counts and status animations have their own switches.
+- **Notifications** lets you switch attention and completion banners on or off independently of mouse haptics. Resetting banners preserves your vibration choices.
+
+The default layout stays the same on upgrade. Hiding a queue removes its counts and indicators from the notch. It leaves monitoring, remote streams and CLI output intact.
 
 ## Install
 
@@ -47,7 +58,7 @@ T3 Notch is a local, read-mostly viewer. Installing it gives nobody access to yo
 
 - **No server, no listener, no telemetry.** The app opens no network ports and sends nothing anywhere.
 - **Reads** your local T3 Code state (`~/.t3/userdata/state*.sqlite`) in read-only mode, plus T3 Code Desktop's local IndexedDB shell cache (`~/Library/Application Support/t3code-v2/IndexedDB/`) when T3 Code is running so threads from connected remote environments appear automatically without extra connections or credentials.
-- **Writes** only when you click Settle / Un-settle: it asks your own `t3` CLI for a short-lived local session (scopes `orchestration:read` + `orchestration:operate`, 12 h TTL) and talks to the T3 Code server running on your machine.
+- **Writes to T3 Code** only when you click Settle / Un-settle. It asks your own `t3` CLI for a short-lived local session (scopes `orchestration:read` + `orchestration:operate`, 12 h TTL) and talks to the T3 Code server running on your machine.
 - **SSH remote mode is optional and off by default.** Multi-environment thread visibility works automatically via T3 Code Desktop. If you also want remote `Settle` or Resolve/GPU queue status from another Mac you own, enable an SSH alias from your own `~/.ssh/config`:
 
   ```bash
@@ -63,7 +74,7 @@ T3 Notch is a local, read-mostly viewer. Installing it gives nobody access to yo
 T3Notch --snapshot-json     # print the current state as JSON
 T3Notch --watch-stream      # NDJSON stream of changes (used by remote mode)
 T3Notch --settle <threadId> # settle one thread
-T3Notch --render-preview ./out  # render demo PNGs (the images in this README)
+T3Notch --render-preview ./out  # render sample panels and compact bars
 ```
 
 ## Develop
@@ -78,7 +89,13 @@ SwiftUI + AppKit, Swift 6, no third-party dependencies.
 
 ## Polski
 
-Natywny notch dla T3 Code: widzisz, które wątki agentów pracują, który czeka na Twoją odpowiedź i co się właśnie skończyło. Obsługuje opcjonalne powiadomienia haptyczne na myszkach Logitech z silnikiem wibracji (np. MX Master 4 po Bluetooth i Logi Bolt - do włączenia w menu paska statusu). Instalacja: `git clone` + `./install.sh`. Aplikacja nic nie wysyła i niczego nie nasłuchuje; tryb zdalny po SSH jest wyłączony, dopóki sam go nie włączysz. Interfejs po polsku włącza się sam przy polskim języku systemu.
+Na pasku u góry ekranu widzisz, które wątki T3 Code pracują, które czekają na Twoją odpowiedź i co się właśnie skończyło. Jeśli masz macOS po polsku, aplikacja też będzie po polsku.
+
+Najedź na pasek i kliknij **zębatkę obok pinezki**. W karcie **Panel** możesz ukryć kolejki Resolve i GPU albo wybrać **Tylko aktywne**. Jeśli chcesz schować też wrzuty, kliknij **Tylko T3 Code**. Zadania dalej działają. Zmiany od razu widać w podglądzie, a aplikacja zapamięta je na tym Macu.
+
+W karcie **Wątki** wybierz **Jeden wiersz**, żeby zmieścić więcej wątków. W karcie **Pasek** możesz zostawić samą ikonę. W **Powiadomieniach** ustawisz osobno banery i wibracje myszki Logitech z haptyką, np. MX Master 4.
+
+Instalacja z kodu źródłowego wymaga `git clone` i `./install.sh`. [Gotowa aplikacja na Maca z Apple Silicon](https://github.com/michalliszcz/t3-notch/releases) jest też do pobrania. Połączenie zdalne przez SSH jest domyślnie wyłączone.
 
 ## License
 
