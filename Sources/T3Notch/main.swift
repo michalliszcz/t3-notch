@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowController = NotchWindowController(store: store)
         store.onOpenSettings = { [weak self] in self?.showSettings() }
         setupStatusBarMenu()
+        store.onHapticStatusChanged = { [weak self] in self?.updateHapticMenu() }
         store.start()
         windowController.show()
 
@@ -158,6 +159,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deviceItem.tag = 911
         sub.addItem(deviceItem)
 
+        let permission = NSMenuItem(
+            title: store.inputMonitoringButtonTitle, action: #selector(openInputMonitoring), keyEquivalent: ""
+        )
+        permission.tag = 915
+        permission.isHidden = true
+        permission.target = self
+        sub.addItem(permission)
+
         sub.addItem(.separator())
 
         let decisionItem = NSMenuItem(
@@ -212,6 +221,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleHidden() {
         store.isNotchHidden.toggle()
+    }
+
+    @objc private func openInputMonitoring() {
+        store.openInputMonitoringSettings()
     }
 
     @objc private func toggleMX4Haptics() {
@@ -277,50 +290,60 @@ extension AppDelegate: NSMenuDelegate {
         }
         menu.item(withTag: 902)?.state = store.isPinned ? .on : .off
         menu.item(withTag: 903)?.state = store.isNotchHidden ? .on : .off
-        if menu == statusItem.menu {
+        if (menu == statusItem.menu && store.isMX4HapticsEnabled) || menu.item(withTag: 910) != nil {
             store.refreshDetectedHapticDevice()
         }
-        if let hapticsMenu = menu.item(withTag: 905)?.submenu ?? (menu.item(withTag: 910) != nil ? menu : nil) {
-            hapticsMenu.item(withTag: 910)?.state = store.isMX4HapticsEnabled ? .on : .off
-            if let deviceItem = hapticsMenu.item(withTag: 911) {
-                if let name = store.detectedHapticDeviceName {
-                    deviceItem.title = L10n.pick("Detected: \(name)", pl: "Wykryto: \(name)")
-                } else {
-                    deviceItem.title = L10n.pick("No haptic mouse detected", pl: "Nie wykryto myszki z haptyką")
-                }
+        updateHapticMenu()
+    }
+
+    private func updateHapticMenu() {
+        guard let root = statusItem.menu?.item(withTag: 905), let hapticsMenu = root.submenu else { return }
+        let needsPermission = store.hapticStatus == .inputMonitoringRequired
+        root.title = needsPermission && store.isMX4HapticsEnabled
+            ? L10n.pick("Mouse haptics · permission required", pl: "Haptyka myszki · wymagana zgoda")
+            : L10n.pick("Mouse haptics (Logitech)", pl: "Haptyka myszki (Logitech)")
+        hapticsMenu.item(withTag: 910)?.state = store.isMX4HapticsEnabled ? .on : .off
+        hapticsMenu.item(withTag: 911)?.title = store.hapticStatusText
+        hapticsMenu.item(withTag: 915)?.isHidden = !needsPermission
+        hapticsMenu.item(withTag: 914)?.isHidden = needsPermission
+        if let decisionMenu = hapticsMenu.item(withTag: 912)?.submenu {
+            let currentRaw = store.decisionHapticWaveform.map { Int($0.rawValue) } ?? -1
+            for item in decisionMenu.items where item.representedObject != nil {
+                item.state = ((item.representedObject as? Int) == currentRaw) ? .on : .off
             }
-            if let decisionMenu = hapticsMenu.item(withTag: 912)?.submenu {
-                let currentRaw = store.decisionHapticWaveform.map { Int($0.rawValue) } ?? -1
-                for item in decisionMenu.items where item.representedObject != nil {
-                    item.state = ((item.representedObject as? Int) == currentRaw) ? .on : .off
-                }
-            }
-            if let completedMenu = hapticsMenu.item(withTag: 913)?.submenu {
-                let currentRaw = store.completedHapticWaveform.map { Int($0.rawValue) } ?? -1
-                for item in completedMenu.items where item.representedObject != nil {
-                    item.state = ((item.representedObject as? Int) == currentRaw) ? .on : .off
-                }
+        }
+        if let completedMenu = hapticsMenu.item(withTag: 913)?.submenu {
+            let currentRaw = store.completedHapticWaveform.map { Int($0.rawValue) } ?? -1
+            for item in completedMenu.items where item.representedObject != nil {
+                item.state = ((item.representedObject as? Int) == currentRaw) ? .on : .off
             }
         }
     }
 }
 
 enum CLIEntry {
-    static let version = "0.3.19"
+    static let version = "0.3.20"
 
     static func handleArguments(_ args: [String]) -> Bool {
         if args.contains("--version") {
             print("T3Notch \(version)")
             return true
         }
+        if args.contains("--haptic-status") {
+            let status = MXMasterHapticsController().statusSync()
+            let device = status.device.map { ", device=\($0.name)" } ?? ""
+            print("mx4-haptic status=\(status.diagnostic)\(device)")
+            return true
+        }
         if let idx = args.firstIndex(of: "--test-haptic") {
             let mode = (idx + 1 < args.count && !args[idx + 1].hasPrefix("--")) ? args[idx + 1] : "decision"
             let kind: NotchEventAlert.Kind = (mode == "completed" || mode == "done") ? .threadCompleted : .needsInput
             let wf = MX4HapticWaveform.waveform(for: kind)
-            let ctrl = MXMasterHapticsController()
-            let detected = ctrl.probeDeviceSync()
-            let ok = ctrl.playSync(waveform: wf)
-            print("mx4-haptic \(mode) (waveform=\(wf.rawValue), device=\(detected?.name ?? "none")): \(ok ? "sent" : "not_connected")")
+            let result = MXMasterHapticsController().statusSync(playing: wf)
+            let message = result.device == nil ? result.diagnostic : "sent"
+            let device = result.device.map { ", device=\($0.name)" } ?? ""
+            print("mx4-haptic \(mode) (waveform=\(wf.rawValue)\(device)): \(message)")
+            if result.device == nil { Darwin.exit(1) }
             return true
         }
         if args.contains("--snapshot-json") {

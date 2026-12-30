@@ -12,7 +12,7 @@ A tiny native macOS notch for [T3 Code](https://github.com/pingdotgg/t3code). Se
 - **One click to jump** into any local or remote thread in T3 Code (`t3code://threads/...`).
 - **Settle / Un-settle** threads right from the notch (uses T3 Code's own API through `t3 auth session issue`).
 - **Event banners** when a thread completes or asks for input on any environment.
-- **Optional Logitech mouse haptics** (MX Master 4 and any Logitech HID++ `0x19B0` mouse over Bluetooth or Logi Bolt): enable under **Settings → Notifications** or in the menu bar, pick separate vibration patterns for decisions and completed turns, and test them directly. No extra permissions or background polling.
+- **Optional Logitech mouse haptics** (MX Master 4 and any Logitech HID++ `0x19B0` mouse over Bluetooth or Logi Bolt): enable under **Settings → Notifications** or in the menu bar, pick separate vibration patterns for decisions and completed turns, and test them directly. Some devices require [Input Monitoring](#mouse-haptics-on-macos) for T3 Notch.
 - Works on MacBooks with a hardware notch (small status dot next to it) and on external displays (a pill at the top).
 - **Idle cost close to zero**: event-driven `kqueue` watcher on the T3 SQLite file, no polling loop. Reading a snapshot takes about 1 ms.
 - English and Polish UI, picked from your system language (`T3NOTCH_LANG=en|pl` to force).
@@ -29,6 +29,14 @@ Expand the notch and click the **gear next to the pin**. If the notch is hidden,
 - **Notifications** lets you switch attention and completion banners on or off independently of mouse haptics. Resetting banners preserves your vibration choices.
 
 The default layout stays the same on upgrade. Hiding a queue removes its counts and indicators from the notch. It leaves monitoring, remote streams and CLI output intact.
+
+## Mouse haptics on macOS
+
+If **Settings → Notifications** says that T3 Notch needs permission, choose **Open Input Monitoring…**. In **System Settings → Privacy & Security → Input Monitoring**, turn on **T3 Notch**. If it is missing, click **+** and select it in Applications. Reopen T3 Notch if prompted, then click **Check again** and **Test vibration**. [Apple explains what this permission allows](https://support.apple.com/guide/mac-help/mchl4cedafb6/mac).
+
+macOS protects some mouse interfaces, including the Bluetooth MX Master 4 tested here. T3 Notch uses brief HID++ exchanges to identify the haptic feature and confirm playback. It does not record keystrokes or mouse movements. You can leave haptics off and use banners without granting this access.
+
+Check the app itself when troubleshooting. Running the executable inside a terminal can use different permissions. After an update, check the T3 Notch entry again if macOS requests access.
 
 ## Install
 
@@ -74,6 +82,8 @@ T3 Notch is a local, read-mostly viewer. Installing it gives nobody access to yo
 T3Notch --snapshot-json     # print the current state as JSON
 T3Notch --watch-stream      # NDJSON stream of changes (used by remote mode)
 T3Notch --settle <threadId> # settle one thread
+T3Notch --haptic-status      # check access and device response without vibrating
+T3Notch --test-haptic decision   # manually play a test pattern
 T3Notch --render-preview ./out  # render sample panels and compact bars
 ```
 
@@ -94,6 +104,8 @@ Na pasku u góry ekranu widzisz, które wątki T3 Code pracują, które czekają
 Najedź na pasek i kliknij **zębatkę obok pinezki**. W karcie **Panel** możesz ukryć kolejki Resolve i GPU albo wybrać **Tylko aktywne**. Jeśli chcesz schować też wrzuty, kliknij **Tylko T3 Code**. Zadania dalej działają. Zmiany od razu widać w podglądzie, a aplikacja zapamięta je na tym Macu.
 
 W karcie **Wątki** wybierz **Jeden wiersz**, żeby zmieścić więcej wątków. W karcie **Pasek** możesz zostawić samą ikonę. W **Powiadomieniach** ustawisz osobno banery i wibracje myszki Logitech z haptyką, np. MX Master 4.
+
+Jeśli w **Powiadomieniach** widzisz komunikat o braku zgody macOS, kliknij **Monitorowanie wprowadzania…** i włącz **T3 Notch**. Jeśli go brakuje na liście, kliknij **+** i wybierz T3 Notch z folderu Aplikacje. Gdy macOS poprosi, otwórz aplikację ponownie. Wróć do **Powiadomień** i kliknij **Testuj wibrację**. [Opis uprawnienia w macOS](https://support.apple.com/pl-pl/guide/mac-help/mchl4cedafb6/mac).
 
 Instalacja z kodu źródłowego wymaga `git clone` i `./install.sh`. [Gotowa aplikacja na Maca z Apple Silicon](https://github.com/michalliszcz/t3-notch/releases) jest też do pobrania. Połączenie zdalne przez SSH jest domyślnie wyłączone.
 

@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import IOKit.hid
+import OSLog
 import Observation
 import SwiftUI
 import T3NotchCore
@@ -78,8 +80,26 @@ final class NotchStore {
             defaults?.set(completedHapticWaveform.map { Int($0.rawValue) } ?? -1, forKey: "t3notch.hapticCompletedWaveform")
         }
     }
-    var detectedHapticDeviceName: String? = nil
+    var hapticStatus: HapticDeviceStatus? {
+        didSet { if oldValue != hapticStatus { onHapticStatusChanged?() } }
+    }
+    var onHapticStatusChanged: (() -> Void)?
     var isCheckingMouse = false
+
+    var hapticStatusText: String {
+        switch hapticStatus {
+        case nil: L10n.pick("Checking mouse…", pl: "Sprawdzam myszkę…")
+        case .ready(let device): device.name
+        case .inputMonitoringRequired: L10n.pick("Input Monitoring required", pl: "Brak zgody macOS na dostęp do myszki")
+        case .restartRequired: L10n.pick("Reopen T3 Notch to refresh access", pl: "Uruchom T3 Notch ponownie, żeby odświeżyć dostęp")
+        case .notDetected: L10n.pick("No haptic mouse detected", pl: "Nie wykryto myszki z haptyką")
+        case .notResponding: L10n.pick("Mouse did not respond", pl: "Myszka nie odpowiedziała")
+        }
+    }
+
+    var inputMonitoringButtonTitle: String {
+        L10n.pick("Open Input Monitoring…", pl: "Monitorowanie wprowadzania…")
+    }
 
     var hapticsConfig: HapticFeedbackConfig {
         HapticFeedbackConfig(
@@ -271,20 +291,35 @@ final class NotchStore {
     func refreshDetectedHapticDevice() {
         guard !isCheckingMouse else { return }
         isCheckingMouse = true
-        mx4Haptics.probeDeviceName { [weak self] name in
+        mx4Haptics.probeStatus { [weak self] result in
             Task { @MainActor [weak self] in
-                self?.detectedHapticDeviceName = name
                 self?.isCheckingMouse = false
+                self?.hapticStatus = result
             }
+        }
+    }
+
+    /// Access can only be requested by clicking the permission button in this app.
+    func openInputMonitoringSettings() {
+        guard hapticStatus == .inputMonitoringRequired else { return }
+        if IOHIDRequestAccess(kIOHIDRequestTypeListenEvent) {
+            refreshDetectedHapticDevice()
+            return
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
         }
     }
 
     func testHaptic(waveform: MX4HapticWaveform? = nil) {
         let target = waveform ?? decisionHapticWaveform ?? completedHapticWaveform ?? .happyAlert
-        mx4Haptics.playAsync(waveform: target)
+        mx4Haptics.playAsync(waveform: target) { [weak self] result in
+            Task { @MainActor [weak self] in self?.hapticStatus = result }
+        }
     }
 
     func start() {
+        if isMX4HapticsEnabled { refreshDetectedHapticDevice() }
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let candidateQueueDirs = [
@@ -445,7 +480,12 @@ final class NotchStore {
 
     func presentEventAlert(_ alert: NotchEventAlert) {
         if isMX4HapticsEnabled {
-            mx4Haptics.trigger(for: alert.kind, config: hapticsConfig)
+            mx4Haptics.trigger(for: alert.kind, config: hapticsConfig) { [weak self] result in
+                // No thread, project or device identifiers in diagnostics.
+                let log = Logger(subsystem: "dev.t3notch.app", category: "Haptics")
+                log.info("Notification result: \(result.diagnostic, privacy: .public)")
+                Task { @MainActor [weak self] in self?.hapticStatus = result }
+            }
         }
         guard display.showsBanner(for: alert.kind) else { return }
         eventDismissTask?.cancel()
